@@ -56,6 +56,8 @@ Put these inside a `#rhea-page`:
 | `data-rhea-font-shift="6"` | Override the measured vertical offset if needed. |
 | `data-label="heading"` | Text baked in from `rhea.json`.                  |
 | `data-rhea-selected="guide"` | Add `selected` when this key is active.          |
+| `data-rhea-meter="stock"` | Area for a live horizontal meter. Add `data-rhea-direction="vertical"` for a vertical one. |
+| `data-rhea-bars="history"` | Area for two live bar series. Set `data-rhea-points="14"` for the number of pairs. |
 
 - Use CSS to position text. Fonts used for live text need a local TTF `@font-face`. Rhea takes the font, size, and line height from the page. IDs must be unique. Targets must fit on the canvas and not overlap, except a slot inside its action.
 
@@ -66,6 +68,10 @@ Put these inside a `#rhea-page`:
 - `renderScale` (1–6) controls sharpness and pack size. 
 
 - The canvas can be up to 1000×720. Its height must be divisible by 9 (Minecraft text line height).
+
+- Meters are nine pixels tall; vertical meters are six pixels wide. Bar charts need at least eight pixels per pair and a height divisible by nine. Put ordinary text slots beside them for labels and values.
+
+- Pages get separate bitmap fonts. The compiler caches each page beside the output directory; changing one page's HTML or Markdown does not rebuild other pages.
 
 ## Show a Rhea UI
 
@@ -82,6 +88,8 @@ rhea.dialog(page, Component.text("Journal"), Component.text("Close"))
     .action("switch:page", clicked -> clicked.sendMessage(Component.text("Guide clicked")))
     .show(player);
 ```
+
+Bind visual values in the same builder: `.meter("stock", 0.75, NamedTextColor.AQUA)` or `.bars("history", made, used, NamedTextColor.GOLD, NamedTextColor.AQUA)`. Bar values are scaled together; include the actual numbers in nearby text slots.
 
 `.slot(...)` wraps and shortens overflow. 
 Translate components on the server first, GlobalTranslator does not support dialogs sadly.

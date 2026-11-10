@@ -56,11 +56,12 @@ const previewDir = path.join(output, 'previews');
 for (const dir of [textureDir, fontDir, templateDir, previewDir]) fs.mkdirSync(dir, {recursive: true});
 
 // Texture glyphs are placed in the Private Use Area. Stable page order gives stable IDs.
-let nextCodepoint = 0xE000;
-const providers = [];
+const pageProviders = new Map();
 const pageIds = new Set();
 const fontShifts = new Set();
 const slotFonts = new Map();
+const cacheRoot = `${output}-cache`;
+const freshPages = new Map();
 
 // Render each page with the same local-asset policy.
 const browser = await chromium.launch({headless: true});
@@ -78,6 +79,9 @@ try {
   const page = await context.newPage();
 
   for (const definition of manifest.pages) {
+    // Each page gets its own font so large projects can reuse the glyph range.
+    let nextCodepoint = 0xE000;
+    const providers = [];
     // Load page content and apply build-time labels and Markdown.
     const failedAssets = [];
     const onRequestFailed = request => failedAssets.push(`${request.url()}: ${request.failure()?.errorText || 'failed'}`);
@@ -93,6 +97,27 @@ try {
     const htmlSource = fs.readFileSync(htmlPath, 'utf8');
     if (/<script\b/i.test(htmlSource) || /\bon\w+\s*=/i.test(htmlSource)) throw new Error(`Scripts are unsupported: ${id}`);
     const markdown = markdownPath ? fs.readFileSync(markdownPath, 'utf8') : null;
+    const cacheKey = pageKey(definition, htmlPath, markdownPath);
+    const cached = path.join(cacheRoot, id);
+    const cachedMeta = path.join(cached, 'meta.json');
+    if (fs.existsSync(cachedMeta)) {
+      const meta = JSON.parse(fs.readFileSync(cachedMeta, 'utf8'));
+      if (meta.key === cacheKey) {
+        for (const name of ['template.json', 'preview.png', 'font.json']) {
+          if (!fs.existsSync(path.join(cached, name))) throw new Error(`${id}: incomplete cached page`);
+        }
+        fs.copyFileSync(path.join(cached, 'template.json'), path.join(templateDir, `${id}.json`));
+        fs.copyFileSync(path.join(cached, 'preview.png'), path.join(previewDir, `${id}.png`));
+        fs.copyFileSync(path.join(cached, 'font.json'), path.join(fontDir, `${fontId}_${id}.json`));
+        fs.cpSync(path.join(cached, 'textures'), path.join(textureDir, id), {recursive: true});
+        for (const entry of meta.slotFonts) slotFonts.set(entry.key, {source: entry.source, size: entry.size});
+        for (const shift of meta.fontShifts) fontShifts.add(shift);
+        console.log(`Reused ${id}`);
+        continue;
+      }
+    }
+    const pageSlotKeys = new Set();
+    const pageShifts = new Set();
     const selected = selectedKeys(definition);
     await page.goto(pathToFileURL(htmlPath).href);
     await page.evaluate(({definition, selected, article}) => {
@@ -204,12 +229,17 @@ try {
 
       return {
         canvas: rect(canvas),
-        actions: [...document.querySelectorAll('[data-rhea-action]')].map(node => ({
+        actions: [...document.querySelectorAll('[data-rhea-action]')].filter(node => node.getClientRects().length).map(node => ({
           id: node.getAttribute('data-rhea-action'), ...rect(node)
         })),
-        slots: [...document.querySelectorAll('[data-rhea-slot]')].map(node => ({
+        slots: [...document.querySelectorAll('[data-rhea-slot]')].filter(node => node.getClientRects().length).map(node => ({
           id: node.getAttribute('data-rhea-slot'), align: node.getAttribute('data-rhea-align') || 'left',
           fontShift: fontShift(node), ...fontStyle(node), ...rect(node)
+        })),
+        visuals: [...document.querySelectorAll('[data-rhea-meter], [data-rhea-bars]')].filter(node => node.getClientRects().length).map(node => ({
+          id: node.getAttribute('data-rhea-meter') || node.getAttribute('data-rhea-bars'),
+          kind: node.hasAttribute('data-rhea-bars') ? 'bars' : (node.getAttribute('data-rhea-direction') || 'horizontal'),
+          points: Number(node.getAttribute('data-rhea-points') || 14), ...rect(node)
         }))
       };
     });
@@ -229,10 +259,14 @@ try {
       slot.fontOversample = bodyFontOversample;
       delete slot.fontUrl;
       if (!slotFonts.has(key)) slotFonts.set(key, {source: fontSource, size: slot.fontSize});
+      pageSlotKeys.add(key);
       // The runtime draws positive shifts on a later bitmap row so later
       // background strips cannot paint over the lower half of the text.
       const renderShift = slot.fontShift - Math.max(0, Math.ceil(slot.fontShift / rowHeight)) * rowHeight;
-      if (renderShift !== 0) fontShifts.add(`${key}:${renderShift}`);
+      if (renderShift !== 0) {
+        fontShifts.add(`${key}:${renderShift}`);
+        pageShifts.add(`${key}:${renderShift}`);
+      }
     }
 
     // Save the readable preview, then blank live text for the pack artwork.
@@ -265,7 +299,7 @@ try {
           const end = Math.min(boundary, x + maxGlyphWidth);
           if (nextCodepoint === 0xF000) nextCodepoint = 0xF018; // spacing glyphs use F000–F017
           const codepoint = nextCodepoint++;
-          if (codepoint > 0xF8FF) throw new Error('Too many glyphs for the reserved Private Use Area');
+          if (codepoint >= 0xF800) throw new Error('Too many glyphs for the reserved Private Use Area');
           const filename = `g_${codepoint.toString(16)}.png`;
           const pixelWidth = (end - x) * renderScale;
           const piece = new PNG({width: pixelWidth, height: rowHeight * renderScale});
@@ -274,9 +308,11 @@ try {
             const from = (((y * renderScale) + py) * bitmap.width + x * renderScale) * 4;
             bitmap.data.copy(piece.data, py * pixelWidth * 4, from, from + pixelWidth * 4);
           }
-          fs.writeFileSync(path.join(textureDir, filename), PNG.sync.write(piece));
+          const pageTextureDir = path.join(textureDir, id);
+          fs.mkdirSync(pageTextureDir, {recursive: true});
+          fs.writeFileSync(path.join(pageTextureDir, filename), PNG.sync.write(piece));
           // Seven-pixel ascent puts the nine-pixel strip on the dialog text baseline.
-          providers.push({type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7, height: rowHeight,
+          providers.push({type: 'bitmap', file: `${namespace}:font/${id}/${filename}`, ascent: 7, height: rowHeight,
             chars: [String.fromCodePoint(codepoint)]});
           segments.push({glyph: String.fromCodePoint(codepoint), action: action?.id || null});
         }
@@ -285,9 +321,12 @@ try {
     }
 
     fs.writeFileSync(path.join(templateDir, `${id}.json`), JSON.stringify({
-      id, namespace, font: `${namespace}:${fontId}`, width, height, rows, slots: geometry.slots,
+      id, namespace, font: `${namespace}:${fontId}_${id}`, width, height, rows, slots: geometry.slots,
+      visuals: geometry.visuals,
       actions: geometry.actions.map(a => a.id)
     }));
+    pageProviders.set(id, providers);
+    freshPages.set(id, {key: cacheKey, slotKeys: pageSlotKeys, shifts: pageShifts});
     console.log(`Compiled ${id}: ${rows.length} rows, ${geometry.actions.length} actions`);
   }
 
@@ -301,8 +340,43 @@ try {
     '\uF00F': 32, '\uF010': 64, '\uF011': 128, '\uF012': 256,
     '\uF013': 512, '\uF014': -0.5, '\uF015': 0.5,
     '\uF016': -0.25, '\uF017': 0.25};
-  providers.unshift({type: 'space', advances: spacing});
-  fs.writeFileSync(path.join(fontDir, `${fontId}.json`), JSON.stringify({providers}));
+  // Reusable white shapes are tinted by the runtime. Their fixed codepoints
+  // live above the ordinary page glyphs, so page edits cannot move them.
+  const shapeProviders = [];
+  const shape = (codepoint, logicalWidth, filledHeight) => {
+    const png = new PNG({width: logicalWidth * renderScale, height: rowHeight * renderScale});
+    for (let y = (rowHeight - filledHeight) * renderScale; y < png.height; y++) {
+      for (let x = 0; x < png.width; x++) {
+        const offset = (y * png.width + x) * 4;
+        png.data.fill(255, offset, offset + 4);
+      }
+    }
+    const filename = `v_${codepoint.toString(16)}.png`;
+    fs.writeFileSync(path.join(textureDir, filename), PNG.sync.write(png));
+    shapeProviders.push({type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7, height: rowHeight,
+      chars: [String.fromCodePoint(codepoint)]});
+  };
+  [1, 2, 4, 8, 16, 32].forEach((size, index) => shape(0xF800 + index, size, 9));
+  for (let filled = 1; filled <= 9; filled++) {
+    shape(0xF80F + filled, 6, filled);
+    shape(0xF81F + filled, 4, filled);
+  }
+  for (const [id, providers] of pageProviders) {
+    fs.writeFileSync(path.join(fontDir, `${fontId}_${id}.json`), JSON.stringify({
+      providers: [{type: 'space', advances: spacing}, ...providers, ...shapeProviders]
+    }));
+  }
+  for (const [id, meta] of freshPages) {
+    const cached = path.join(cacheRoot, id);
+    fs.rmSync(cached, {recursive: true, force: true});
+    fs.mkdirSync(cached, {recursive: true});
+    fs.copyFileSync(path.join(templateDir, `${id}.json`), path.join(cached, 'template.json'));
+    fs.copyFileSync(path.join(previewDir, `${id}.png`), path.join(cached, 'preview.png'));
+    fs.copyFileSync(path.join(fontDir, `${fontId}_${id}.json`), path.join(cached, 'font.json'));
+    fs.cpSync(path.join(textureDir, id), path.join(cached, 'textures'), {recursive: true});
+    fs.writeFileSync(path.join(cached, 'meta.json'), JSON.stringify({key: meta.key,
+      slotFonts: [...meta.slotKeys].map(key => ({key, ...slotFonts.get(key)})), fontShifts: [...meta.shifts]}));
+  }
 
   // Legacy body font and fonts discovered from live slots
   if (manifest.bodyFont) {
@@ -347,6 +421,28 @@ try {
   await browser.close();
 }
 
+function pageKey(definition, htmlPath, markdownPath) {
+  const digest = createHash('sha256');
+  digest.update(fs.readFileSync(fileURLToPath(import.meta.url)));
+  digest.update(JSON.stringify({definition, namespace, fontId, width, height, renderScale,
+    bodyFontSize, bodyFontOversample, packVersion}));
+  const visit = dir => fs.readdirSync(dir, {withFileTypes: true}).flatMap(entry => {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) return visit(file);
+    // Other pages' HTML and Markdown do not affect this page. Shared CSS,
+    // fonts, and artwork do, and are included in the page fingerprint.
+    if (file === path.join(source, 'rhea.json') ||
+        (/\.(?:html?|md)$/i.test(file) && file !== htmlPath && file !== markdownPath)) return [];
+    return [file];
+  });
+  for (const file of visit(source).sort()) {
+    digest.update(path.relative(source, file));
+    digest.update(fs.readFileSync(file));
+  }
+  if (markdownPath && !markdownPath.startsWith(source + path.sep)) digest.update(fs.readFileSync(markdownPath));
+  return digest.digest('hex');
+}
+
 function selectedKeys(definition) {
   // Old pages used chapter for the same one-of-many choice.
   const value = definition.selected ?? definition.chapter;
@@ -359,7 +455,7 @@ function selectedKeys(definition) {
 // Reject geometry that cannot map cleanly to the dialog's glyph rows.
 function validateGeometry(id, geometry, width, height) {
   if (geometry.canvas.width !== width || geometry.canvas.height !== height) throw new Error(`${id}: canvas mismatch`);
-  const entries = [...geometry.actions, ...geometry.slots];
+  const entries = [...geometry.actions, ...geometry.slots, ...geometry.visuals];
   const ids = new Set();
   for (const item of entries) {
     if (geometry.slots.includes(item) && !['left', 'center', 'right'].includes(item.align))
@@ -372,6 +468,13 @@ function validateGeometry(id, geometry, width, height) {
       throw new Error(`${id}: target ${item.id} has no area`);
     if (item.x < 0 || item.y < 0 || item.x + item.width > width || item.y + item.height > height)
       throw new Error(`${id}: target ${item.id} is clipped`);
+    if (geometry.visuals.includes(item)) {
+      const valid = item.kind === 'horizontal' ? item.height === 9 :
+        item.kind === 'vertical' ? item.width === 6 && item.height % 9 === 0 :
+        item.kind === 'bars' && Number.isInteger(item.points) && item.points >= 1 &&
+          item.points <= 30 && Math.floor(item.width / item.points) >= 8 && item.height % 9 === 0;
+      if (!valid || item.y % 9 !== 0) throw new Error(`${id}: visual ${item.id} has unsupported dimensions ${JSON.stringify(item)}`);
+    }
   }
   for (let i = 0; i < entries.length; i++) for (let j = i + 1; j < entries.length; j++) {
     const a = entries[i], b = entries[j];
@@ -384,7 +487,7 @@ function validateGeometry(id, geometry, width, height) {
         slot.action = action.id;
         continue;
       }
-      throw new Error(`${id}: overlapping targets ${a.id} and ${b.id}`);
+      throw new Error(`${id}: overlapping targets ${a.id} ${JSON.stringify(a)} and ${b.id} ${JSON.stringify(b)}`);
     }
   }
 }

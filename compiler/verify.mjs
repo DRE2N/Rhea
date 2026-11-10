@@ -9,30 +9,27 @@ const {namespace, renderScale = 1, packVersion, pages} = readJson(path.join(outp
 const expected = Number(process.argv[3] || 0);
 if (!pages.length || (expected && pages.length !== expected)) throw new Error(`Unexpected page count: ${pages.length}`);
 
-const firstPage = readJson(path.join(output, 'templates', `${pages[0]}.json`));
-const fontName = firstPage.font.split(':')[1];
-const font = readJson(path.join(output, 'pack/assets', namespace, `font/${fontName}.json`));
-
-// Check spacing glyphs and every bitmap referenced by the font.
-const spacing = font.providers.find(p => p.type === 'space')?.advances;
-if (!spacing || spacing['\uF014'] !== -0.5 || spacing['\uF015'] !== 0.5 ||
-    spacing['\uF016'] !== -0.25 || spacing['\uF017'] !== 0.25)
-  throw new Error('Fractional spacing glyphs are missing');
-
-const glyphs = new Map();
-for (const provider of font.providers.filter(p => p.type === 'bitmap')) {
-  const char = provider.chars[0];
-  if (glyphs.has(char)) throw new Error(`Duplicate glyph ${char}`);
-  const filename = path.join(output, 'pack/assets', namespace, 'textures', provider.file.split(':')[1]);
-  const png = PNG.sync.read(fs.readFileSync(filename));
-  if (png.height !== 9 * renderScale || png.width < 1 || png.width > 240 || png.width % renderScale !== 0)
-    throw new Error(`Invalid glyph image ${filename}: ${png.width}×${png.height}`);
-  glyphs.set(char, png.width / renderScale);
-}
-
 // Check page targets, live fonts, and the width of each glyph row.
+let glyphCount = 0;
 for (const id of pages) {
   const page = readJson(path.join(output, 'templates', `${id}.json`));
+  const fontName = page.font.split(':')[1];
+  const font = readJson(path.join(output, 'pack/assets', namespace, `font/${fontName}.json`));
+  const spacing = font.providers.find(p => p.type === 'space')?.advances;
+  if (!spacing || spacing['\uF014'] !== -0.5 || spacing['\uF015'] !== 0.5 ||
+      spacing['\uF016'] !== -0.25 || spacing['\uF017'] !== 0.25)
+    throw new Error(`${id}: fractional spacing glyphs are missing`);
+  const glyphs = new Map();
+  for (const provider of font.providers.filter(p => p.type === 'bitmap')) {
+    const char = provider.chars[0];
+    if (glyphs.has(char)) throw new Error(`${id}: duplicate glyph ${char}`);
+    const filename = path.join(output, 'pack/assets', namespace, 'textures', provider.file.split(':')[1]);
+    const png = PNG.sync.read(fs.readFileSync(filename));
+    if (png.height !== 9 * renderScale || png.width < 1 || png.width > 240 || png.width % renderScale !== 0)
+      throw new Error(`Invalid glyph image ${filename}: ${png.width}×${png.height}`);
+    glyphs.set(char, png.width / renderScale);
+  }
+  glyphCount += glyphs.size;
   if (page.rows.length * 9 !== page.height) throw new Error(`${id}: row count mismatch`);
   if (new Set(page.actions).size !== page.actions.length || new Set(page.slots.map(s => s.id)).size !== page.slots.length)
     throw new Error(`${id}: duplicate targets`);
@@ -73,4 +70,4 @@ const pack = readJson(path.join(output, 'pack.mcmeta'));
 if (JSON.stringify(pack.pack.min_format) !== JSON.stringify(packVersion) ||
     JSON.stringify(pack.pack.max_format) !== JSON.stringify(packVersion))
   throw new Error('Pack format does not match the manifest');
-console.log(`Verified ${pages.length} pages and ${glyphs.size} glyphs`);
+console.log(`Verified ${pages.length} pages and ${glyphCount} glyphs`);

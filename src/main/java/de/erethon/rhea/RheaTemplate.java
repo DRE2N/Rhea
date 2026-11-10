@@ -21,13 +21,17 @@ import org.bukkit.plugin.java.JavaPlugin;
  * @param resourceBase location of generated font files in the plugin JAR
  */
 public record RheaTemplate(String id, String namespace, String font, int width, int height,
-                           List<List<Segment>> rows, List<Slot> slots, List<String> actions, String resourceBase) {
+                           List<List<Segment>> rows, List<Slot> slots, List<String> actions,
+                           List<Visual> visuals, String resourceBase) {
     private static final Gson GSON = new Gson();
 
     public RheaTemplate(String id, String namespace, String font, int width, int height,
                         List<List<Segment>> rows, List<Slot> slots, List<String> actions) {
-        this(id, namespace, font, width, height, rows, slots, actions, null);
+        this(id, namespace, font, width, height, rows, slots, actions, List.of(), null);
     }
+
+    /** Runtime-filled shape measured in the authored page. */
+    public record Visual(String id, String kind, int points, int x, int y, int width, int height) { }
 
     /** One bitmap glyph and its optional action ID.
      * @param glyph bitmap character
@@ -63,7 +67,7 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
         if (path == null || !path.endsWith(".json")) throw new IllegalArgumentException("Expected a template JSON path");
         RheaTemplate page = read(plugin.getResource(path));
         return new RheaTemplate(page.id, page.namespace, page.font, page.width, page.height,
-                page.rows, page.slots, page.actions, path.substring(0, path.lastIndexOf('/') + 1));
+                page.rows, page.slots, page.actions, page.visuals, path.substring(0, path.lastIndexOf('/') + 1));
     }
 
     /** Reads a descriptor bundled in the plugin JAR.
@@ -92,5 +96,12 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
     public Slot slot(String id) {
         return slots.stream().filter(slot -> slot.id.equals(id)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Unknown Rhea slot: " + id));
+    }
+
+    /** Finds a meter or bar chart by its authored ID. */
+    public Visual visual(String id) {
+        return (visuals == null ? List.<Visual>of() : visuals).stream()
+                .filter(visual -> visual.id.equals(id)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown Rhea visual: " + id));
     }
 }

@@ -12,6 +12,7 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.ShadowColor;
+import net.kyori.adventure.text.format.TextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -74,6 +75,28 @@ public final class Rhea {
         }
     }
 
+    /** A filled share between zero and one, tinted with a readable color. */
+    public record Meter(double fraction, TextColor color) {
+        public Meter {
+            if (!Double.isFinite(fraction)) throw new IllegalArgumentException("Meter fraction must be finite");
+            Objects.requireNonNull(color);
+            fraction = Math.max(0, Math.min(1, fraction));
+        }
+    }
+
+    /** Two series of up to fourteen nonnegative values. */
+    public record BarSeries(List<Double> first, List<Double> second, TextColor firstColor, TextColor secondColor) {
+        public BarSeries {
+            first = List.copyOf(first);
+            second = List.copyOf(second);
+            Objects.requireNonNull(firstColor);
+            Objects.requireNonNull(secondColor);
+            if (first.size() > 14 || second.size() > 14 || first.stream().anyMatch(v -> !Double.isFinite(v) || v < 0)
+                    || second.stream().anyMatch(v -> !Double.isFinite(v) || v < 0))
+                throw new IllegalArgumentException("Bar series needs at most 14 finite nonnegative values");
+        }
+    }
+
     /** Starts a dialog with fluent bindings for live text and actions. */
     public DialogBuilder dialog(RheaTemplate template, Component title, Component closeLabel) {
         return new DialogBuilder(template, title, closeLabel);
@@ -93,6 +116,8 @@ public final class Rhea {
         private final Map<String, List<SlotLine>> lineSlots = new HashMap<>();
         private final Map<String, Consumer<Player>> actions = new HashMap<>();
         private final Map<String, Component> hovers = new HashMap<>();
+        private final Map<String, Meter> meters = new HashMap<>();
+        private final Map<String, BarSeries> charts = new HashMap<>();
 
         private DialogBuilder(RheaTemplate template, Component title, Component closeLabel) {
             this.template = Objects.requireNonNull(template);
@@ -128,15 +153,36 @@ public final class Rhea {
             return this;
         }
 
+        /** Fills a horizontal or vertical authored meter. */
+        public DialogBuilder meter(String id, double fraction, TextColor color) {
+            if ("bars".equals(template.visual(id).kind())) throw new IllegalArgumentException("Expected a meter: " + id);
+            meters.put(id, new Meter(fraction, color));
+            return this;
+        }
+
+        /** Draws paired bars, scaling both series to their largest value. */
+        public DialogBuilder bars(String id, List<Double> first, List<Double> second,
+                                  TextColor firstColor, TextColor secondColor) {
+            if (!"bars".equals(template.visual(id).kind())) throw new IllegalArgumentException("Expected bars: " + id);
+            charts.put(id, new BarSeries(first, second, firstColor, secondColor));
+            return this;
+        }
+
         /** Opens the completed dialog for a player. */
         public void show(Player player) {
             Map<String, List<SlotLine>> fitted = new HashMap<>(lineSlots);
             for (var entry : textSlots.entrySet()) {
                 RheaTemplate.Slot slot = template.slot(entry.getKey());
-                if (fitted.putIfAbsent(entry.getKey(), fontFor(template, slot).fit(entry.getValue(), slot)) != null)
+                List<SlotLine> lines;
+                try {
+                    lines = fontFor(template, slot).fit(entry.getValue(), slot);
+                } catch (IllegalArgumentException ex) {
+                    throw new IllegalArgumentException("Cannot fit Rhea slot " + template.id() + "/" + slot.id(), ex);
+                }
+                if (fitted.putIfAbsent(entry.getKey(), lines) != null)
                     throw new IllegalArgumentException("Slot " + slot.id() + " has both text and lines");
             }
-            Rhea.this.show(player, template, title, closeLabel, fitted, actions, hovers);
+            Rhea.this.show(player, template, title, closeLabel, fitted, actions, hovers, meters, charts);
         }
     }
 
@@ -214,10 +260,51 @@ public final class Rhea {
     public void show(Player player, RheaTemplate template, Component title, Component closeLabel,
                      Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
                      Map<String, Component> hovers) {
+        show(player, template, title, closeLabel, slots, actions, hovers, Map.of(), Map.of());
+    }
+
+    private void show(Player player, RheaTemplate template, Component title, Component closeLabel,
+                     Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
+                     Map<String, Component> hovers, Map<String, Meter> meters, Map<String, BarSeries> charts) {
         Objects.requireNonNull(player);
         Objects.requireNonNull(template);
         Key uiFont = Key.key(template.font());
         Map<Integer, List<Component>> overlays = new HashMap<>();
+        for (var entry : meters.entrySet()) {
+            RheaTemplate.Visual visual = template.visual(entry.getKey());
+            Meter meter = entry.getValue();
+            if ("horizontal".equals(visual.kind())) {
+                int pixels = (int) Math.round(visual.width() * meter.fraction());
+                addVisual(overlays, template, visual.y() / 9, visual.x(), horizontalFill(pixels), meter.color());
+            } else if ("vertical".equals(visual.kind())) {
+                int pixels = (int) Math.round(visual.height() * meter.fraction());
+                for (int row = 0; row < visual.height() / 9; row++) {
+                    int filled = Math.clamp(pixels - (visual.height() - (row + 1) * 9), 0, 9);
+                    if (filled > 0) addVisual(overlays, template, visual.y() / 9 + row, visual.x(),
+                            String.valueOf((char) (0xF80F + filled)), meter.color());
+                }
+            }
+        }
+        for (var entry : charts.entrySet()) {
+            RheaTemplate.Visual visual = template.visual(entry.getKey());
+            BarSeries chart = entry.getValue();
+            int pointWidth = visual.width() / visual.points();
+            double maximum = Math.max(1, Math.max(chart.first().stream().mapToDouble(Double::doubleValue).max().orElse(0),
+                    chart.second().stream().mapToDouble(Double::doubleValue).max().orElse(0)));
+            for (int point = 0; point < visual.points(); point++) {
+                for (int series = 0; series < 2; series++) {
+                    List<Double> values = series == 0 ? chart.first() : chart.second();
+                    int pixels = point < values.size() ? (int) Math.round(visual.height() * values.get(point) / maximum) : 0;
+                    for (int row = 0; row < visual.height() / 9; row++) {
+                        int filled = Math.clamp(pixels - (visual.height() - (row + 1) * 9), 0, 9);
+                        if (filled > 0) addVisual(overlays, template, visual.y() / 9 + row,
+                                visual.x() + point * pointWidth + series * 4,
+                                String.valueOf((char) (0xF81F + filled)),
+                                series == 0 ? chart.firstColor() : chart.secondColor());
+                    }
+                }
+            }
+        }
         for (var entry : slots.entrySet()) {
             RheaTemplate.Slot slot = template.slot(entry.getKey());
             int maxLines = slot.height() / slot.lineAdvance();
@@ -280,6 +367,33 @@ public final class Rhea {
                             }
                         }))).build())));
         player.showDialog(dialog);
+    }
+
+    private static String horizontalFill(int pixels) {
+        StringBuilder result = new StringBuilder();
+        for (int bit = 5; bit >= 0; bit--) {
+            int size = 1 << bit;
+            while (pixels >= size) {
+                result.append((char) (0xF800 + bit));
+                pixels -= size;
+            }
+        }
+        return result.toString();
+    }
+
+    private static void addVisual(Map<Integer, List<Component>> overlays, RheaTemplate template,
+                                  int row, int x, String glyphs, TextColor color) {
+        if (glyphs.isEmpty()) return;
+        Component fill = Component.text(spaces(-template.width()) + spaces(x)).font(Key.key(template.font()));
+        int width = 0;
+        for (int i = 0; i < glyphs.length(); i++) {
+            char glyph = glyphs.charAt(i);
+            width += glyph >= 0xF820 ? 4 : glyph >= 0xF810 ? 6 : 1 << (glyph - 0xF800);
+            fill = fill.append(Component.text(String.valueOf(glyph), color).font(Key.key(template.font())))
+                    .append(Component.text(MINUS_ONE).font(Key.key(template.font())));
+        }
+        fill = fill.append(Component.text(spaces(template.width() - x - width)).font(Key.key(template.font())));
+        overlays.computeIfAbsent(row, ignored -> new ArrayList<>()).add(fill);
     }
 
     private Component interactive(Component component, String action, Player player,
