@@ -52,8 +52,8 @@ Put these inside a `#rhea-page`:
 | --- |--------------------------------------------------|
 | `data-rhea-action="switch:page"` | Clickable area, you can bind actions to this.    |
 | `data-rhea-slot="greeting"` | Box for live text.                               |
-| `data-rhea-align="center"` | Left, center, or right text alignment.           |
-| `data-rhea-font-shift="6"` | Override the measured vertical offset if needed. |
+| `data-rhea-align="center"` | Override the horizontal alignment: left, center, or right. Rhea reads it from your CSS otherwise. |
+| `data-rhea-valign="middle"` | Override the vertical alignment: top, middle, or bottom. |
 | `data-label="heading"` | Text baked in from `rhea.json`.                  |
 | `data-rhea-selected="guide"` | Add `selected` when this key is active.          |
 | `data-rhea-meter="stock"` | Area for a live horizontal meter. Add `data-rhea-direction="vertical"` for a vertical one. |
@@ -61,17 +61,27 @@ Put these inside a `#rhea-page`:
 
 - Use CSS to position text. Fonts used for live text need a local TTF `@font-face`. Rhea takes the font, size, and line height from the page. IDs must be unique. Targets must fit on the canvas and not overlap, except a slot inside its action.
 
+- Live text sits where the browser would put it. Rhea reads `text-align` and `align-content` (or the flex equivalents) from the slot, so `text-align: center; align-content: center` centers a button label, however many lines it ends up with. Put the slot on the whole button instead of nudging a smaller box with margins.
+
+- Areas of the page without a background stay transparent in the game.
+
 - Set `"selected": "guide"` on a page in `rhea.json` to select matching elements. You can use an array for multiple keys. The keys are also set on `#rhea-page`, so CSS like `#rhea-page[data-rhea-selected~="guide"]` works. 
 
 - JavaScript, form controls, scrolling, and browser hover effects don't carry over. Rhea essentially takes a screenshot of the page and overlays live text, so you can use CSS to style the page, but not to add interactivity.
 
+- `dialogScale` defaults to 1. Use `"two-thirds"` for the standard Erethon windows or `0.5` for half-size windows. Both scale artwork, live text and controls while keeping the original CSS layout. The two-thirds preset uses a 6× bitmap scale to keep CSS pixel boundaries aligned. Leave at least 18 CSS pixels between stacked button centers so each gets a Minecraft click row. Compact pages support horizontal meters and bar charts. The compiler pads the last row with transparency when needed.
+
 - `renderScale` (1–6) controls sharpness and pack size. 
 
-- The canvas can be up to 1000×720. Its height must be divisible by 9 (Minecraft text line height).
+- The canvas can be up to 1000×720. Its height must be divisible by 9 (Minecraft text line height). A page can set its own `width` and `height` in `rhea.json`.
 
 - Meters are nine pixels tall; vertical meters are six pixels wide. Bar charts need at least eight pixels per pair and a height divisible by nine. Put ordinary text slots beside them for labels and values.
 
 - Pages get separate bitmap fonts. The compiler caches each page beside the output directory; changing one page's HTML or Markdown does not rebuild other pages.
+
+## Erethon theme
+
+`theme/paint.py` paints the backdrops, panels, and buttons that the Erethon menus share. It needs Python with Pillow and NumPy. Run `python paint.py` from `theme` to repaint every menu, or name the ones you want, such as `python paint.py aergia hecate`. The images go straight into each plugin's `src/main/rhea/assets` folder.
 
 ## Show a Rhea UI
 
@@ -109,5 +119,16 @@ rhea.dialog(articlePage, Component.text("Journal"), Component.text("Close"))
 ```
 
 For a more custom layout: `new Rhea.SlotLine(component, measuredWidth)`.
+
+Text fields are native Minecraft inputs below the page. `submit` adds the button that reads them:
+
+```java
+rhea.dialog(page, Component.text("Rename"), Component.text("Close"))
+    .inputs(List.of(DialogInput.text("name", Component.text("Name")).build()))
+    .submit(Component.text("Save"), (player, response) -> rename(player, response.getText("name")))
+    .show(player);
+```
+
+`RheaPrompt` shows notices, lists of choices, confirmations and text prompts. It wraps and pages long texts. Your plugin authors the pages it needs; `RheaPrompt.pages()` lists them, and the Javadoc names their slots and actions.
 
 Basic Javadocs are available [here](https://repo.erethon.de/javadoc/snapshots/de/erethon/rhea/Rhea/0.1.0-SNAPSHOT/raw/de/erethon/rhea/package-summary.html).

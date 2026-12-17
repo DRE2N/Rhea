@@ -23,10 +23,16 @@ if (output === source || source.startsWith(output + path.sep) ||
 const manifest = parseCommentedJson(fs.readFileSync(path.join(source, 'rhea.json'), 'utf8'));
 const namespace = manifest.namespace || 'rhea';
 const fontId = manifest.fontId || 'ui';
-const width = manifest.width;
-const height = manifest.height;
 const rowHeight = 9;
-const renderScale = manifest.renderScale ?? 4;
+// Layout stays in authored CSS pixels. Minecraft can only advance by whole nine-pixel rows.
+const dialogScale = manifest.dialogScale === 'two-thirds' ? 2 / 3 : manifest.dialogScale ?? 1;
+if (![0.5, 2 / 3, 1].includes(dialogScale)) throw new Error('dialogScale must be 0.5, two-thirds or 1');
+// A page may set its own canvas size, so a short prompt does not need a full-size window.
+let pageWidth = manifest.width;
+let pageHeight = manifest.height;
+let width;
+let height;
+const renderScale = dialogScale === 2 / 3 ? 6 : manifest.renderScale ?? 4;
 const bodyFontSize = manifest.bodyFontSize ?? 16;
 const bodyFontOversample = manifest.bodyFontOversample ?? 4;
 const packVersion = manifest.packVersion ?? [97, 1];
@@ -35,14 +41,21 @@ const packVersion = manifest.packVersion ?? [97, 1];
 // limit back into dialog pixels before slicing the screenshot.
 const maxGlyphWidth = Math.floor(240 / renderScale);
 if (!/^[a-z0-9_.-]+$/.test(namespace) || !/^[a-z0-9_.-]+$/.test(fontId) ||
-    !Number.isInteger(width) || width < 1 || width > 1000 ||
-    !Number.isInteger(height) || height < 1 || height > 720 || height % rowHeight !== 0 ||
     !Number.isInteger(renderScale) || renderScale < 1 || renderScale > 6 ||
     !Number.isInteger(bodyFontSize) || bodyFontSize < 12 || bodyFontSize > 24 ||
     ![2, 4].includes(bodyFontOversample) ||
     !Array.isArray(packVersion) || packVersion.length !== 2 ||
     !packVersion.every(value => Number.isInteger(value) && value >= 0)) {
-  throw new Error('Invalid namespace, canvas dimensions, or renderScale; height must be divisible by 9');
+  throw new Error('Invalid namespace, font size, or renderScale');
+}
+function useCanvas(definition) {
+  pageWidth = definition.width ?? manifest.width;
+  pageHeight = definition.height ?? manifest.height;
+  width = Math.ceil(pageWidth * dialogScale);
+  height = Math.ceil(pageHeight * dialogScale / rowHeight) * rowHeight;
+  if (!Number.isInteger(width) || width < 1 || width > 1000 ||
+      !Number.isInteger(height) || height < 1 || height > 720 || pageHeight % rowHeight !== 0)
+    throw new Error(`${definition.id}: invalid canvas dimensions; height must be divisible by 9`);
 }
 if (!Array.isArray(manifest.pages) || manifest.pages.length === 0) throw new Error('No pages declared');
 
@@ -50,10 +63,11 @@ if (!Array.isArray(manifest.pages) || manifest.pages.length === 0) throw new Err
 fs.rmSync(output, {recursive: true, force: true});
 const pack = path.join(output, 'pack');
 const textureDir = path.join(pack, 'assets', namespace, 'textures', 'font');
+const artworkDir = path.join(textureDir, 'art');
 const fontDir = path.join(pack, 'assets', namespace, 'font');
 const templateDir = path.join(output, 'templates');
 const previewDir = path.join(output, 'previews');
-for (const dir of [textureDir, fontDir, templateDir, previewDir]) fs.mkdirSync(dir, {recursive: true});
+for (const dir of [artworkDir, fontDir, templateDir, previewDir]) fs.mkdirSync(dir, {recursive: true});
 
 // Texture glyphs are placed in the Private Use Area. Stable page order gives stable IDs.
 const pageProviders = new Map();
@@ -66,7 +80,7 @@ const freshPages = new Map();
 // Render each page with the same local-asset policy.
 const browser = await chromium.launch({headless: true});
 try {
-  const context = await browser.newContext({viewport: {width, height}, deviceScaleFactor: renderScale});
+  const context = await browser.newContext({viewport: {width: manifest.width, height: manifest.height}, deviceScaleFactor: renderScale * dialogScale});
   await context.route('**/*', route => {
     const url = route.request().url();
     if (url.startsWith('file://')) {
@@ -89,6 +103,8 @@ try {
     const id = definition.id;
     if (!/^[a-z0-9_-]+$/.test(id) || pageIds.has(id)) throw new Error(`Invalid or duplicate page id: ${id}`);
     pageIds.add(id);
+    useCanvas(definition);
+    await page.setViewportSize({width: pageWidth, height: pageHeight});
     const htmlPath = path.resolve(source, definition.html || manifest.html || 'index.html');
     const markdownPath = definition.markdown ? path.resolve(source, definition.markdown) : null;
     if (!htmlPath.startsWith(source + path.sep) ||
@@ -109,7 +125,7 @@ try {
         fs.copyFileSync(path.join(cached, 'template.json'), path.join(templateDir, `${id}.json`));
         fs.copyFileSync(path.join(cached, 'preview.png'), path.join(previewDir, `${id}.png`));
         fs.copyFileSync(path.join(cached, 'font.json'), path.join(fontDir, `${fontId}_${id}.json`));
-        fs.cpSync(path.join(cached, 'textures'), path.join(textureDir, id), {recursive: true});
+        fs.cpSync(path.join(cached, 'textures'), artworkDir, {recursive: true});
         for (const entry of meta.slotFonts) slotFonts.set(entry.key, {source: entry.source, size: entry.size});
         for (const shift of meta.fontShifts) fontShifts.add(shift);
         console.log(`Reused ${id}`);
@@ -118,6 +134,7 @@ try {
     }
     const pageSlotKeys = new Set();
     const pageShifts = new Set();
+    const pageTextures = new Set();
     const selected = selectedKeys(definition);
     await page.goto(pathToFileURL(htmlPath).href);
     await page.evaluate(({definition, selected, article}) => {
@@ -159,43 +176,45 @@ try {
         return {x: Math.round(r.x - base.x), y: Math.round(r.y - base.y), width: Math.round(r.width), height: Math.round(r.height)};
       };
 
-      const fontShift = node => {
-        if (node.hasAttribute('data-rhea-font-shift')) return Number(node.getAttribute('data-rhea-font-shift'));
-        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-        let textNode;
-        while ((textNode = walker.nextNode()) && !textNode.textContent.trim()) { }
-        let sample = false;
-        if (!textNode) {
-          textNode = document.createTextNode('Hg');
-          node.append(textNode);
-          sample = true;
-        }
+      // Live text wraps and aligns between the left and right padding. The baseline
+      // probe already covers the vertical padding.
+      const textRect = node => {
+        const style = getComputedStyle(node);
+        const inset = side => Number.parseFloat(style[`padding${side}`]) + Number.parseFloat(style[`border${side}Width`]);
+        const box = rect(node), left = Math.round(inset('Left')), right = Math.round(inset('Right'));
+        return {...box, x: box.x + left, width: box.width - left - right};
+      };
 
+      // Where the browser puts the baseline of a single line in this slot. Live text
+      // is placed on the same baseline, so padding, flex, and line height all count.
+      const baseline = node => {
+        const content = [...node.childNodes];
+        const probe = document.createElement('span');
+        const marker = document.createElement('i');
+        marker.style.cssText = 'display:inline-block;width:0;height:0;margin:0;padding:0;border:0';
+        probe.append('Hg', marker);
+        node.replaceChildren(probe);
         try {
-          const range = document.createRange();
-          range.selectNodeContents(textNode);
-          const actualTop = range.getBoundingClientRect().top - node.getBoundingClientRect().top;
-          const style = getComputedStyle(textNode.parentElement);
-          const probe = document.createElement('div');
-          probe.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;white-space:nowrap';
-          probe.style.font = style.font;
-          probe.style.lineHeight = style.lineHeight;
-          probe.textContent = 'Hg';
-          document.body.append(probe);
-
-          try {
-            const reference = document.createRange();
-            reference.selectNodeContents(probe.firstChild);
-            // Subtract the font's ordinary line-box offset. What remains is
-            // placement from CSS (padding, flex alignment, relative top, etc.).
-            const normalTop = reference.getBoundingClientRect().top - probe.getBoundingClientRect().top;
-            return Math.round(actualTop - normalTop);
-          } finally {
-            probe.remove();
-          }
+          return marker.getBoundingClientRect().bottom - node.getBoundingClientRect().top;
         } finally {
-          if (sample) textNode.remove();
+          node.replaceChildren(...content);
         }
+      };
+
+      // Alignment comes from the page's CSS, so the preview and the game agree.
+      const alignment = node => {
+        const style = getComputedStyle(node);
+        const flex = style.display.endsWith('flex');
+        const row = flex && !style.flexDirection.startsWith('column');
+        const horizontal = !flex ? style.textAlign : row ? style.justifyContent : style.alignItems;
+        const vertical = !flex ? style.alignContent : row ? style.alignItems : style.justifyContent;
+        const side = value => /center/.test(value) ? 'center' : /right|end/.test(value) ? 'right' : 'left';
+        return {
+          align: node.getAttribute('data-rhea-align') ||
+            (side(horizontal) === 'left' ? side(style.textAlign) : side(horizontal)),
+          valign: node.getAttribute('data-rhea-valign') ||
+            ({left: 'top', center: 'middle', right: 'bottom'})[side(vertical)]
+        };
       };
 
       const fontStyle = node => {
@@ -233,8 +252,8 @@ try {
           id: node.getAttribute('data-rhea-action'), ...rect(node)
         })),
         slots: [...document.querySelectorAll('[data-rhea-slot]')].filter(node => node.getClientRects().length).map(node => ({
-          id: node.getAttribute('data-rhea-slot'), align: node.getAttribute('data-rhea-align') || 'left',
-          fontShift: fontShift(node), ...fontStyle(node), ...rect(node)
+          id: node.getAttribute('data-rhea-slot'), ...alignment(node),
+          baseline: baseline(node), ...fontStyle(node), ...textRect(node)
         })),
         visuals: [...document.querySelectorAll('[data-rhea-meter], [data-rhea-bars]')].filter(node => node.getClientRects().length).map(node => ({
           id: node.getAttribute('data-rhea-meter') || node.getAttribute('data-rhea-bars'),
@@ -243,7 +262,8 @@ try {
         }))
       };
     });
-    validateGeometry(id, geometry, width, height);
+    validateGeometry(id, geometry, pageWidth, pageHeight);
+    if (dialogScale < 1) compactGeometry(id, geometry);
 
     // Register the exact CSS font used by each live slot.
     for (const slot of geometry.slots) {
@@ -260,22 +280,33 @@ try {
       delete slot.fontUrl;
       if (!slotFonts.has(key)) slotFonts.set(key, {source: fontSource, size: slot.fontSize});
       pageSlotKeys.add(key);
-      // The runtime draws positive shifts on a later bitmap row so later
-      // background strips cannot paint over the lower half of the text.
-      const renderShift = slot.fontShift - Math.max(0, Math.ceil(slot.fontShift / rowHeight)) * rowHeight;
-      if (renderShift !== 0) {
-        fontShifts.add(`${key}:${renderShift}`);
-        pageShifts.add(`${key}:${renderShift}`);
+      slot.placements = placeLines(slot);
+      for (const {shift} of slot.placements.flat()) if (shift !== 0) {
+        fontShifts.add(`${key}:${shift}`);
+        pageShifts.add(`${key}:${shift}`);
       }
+      slot.placements = slot.placements.map(lines => lines.map(({row, shift}) => ({row, font: shiftedFont(slot.font, shift)})));
+      delete slot.baseline;
+      delete slot.valign;
     }
 
     // Save the readable preview, then blank live text for the pack artwork.
-    const preview = await page.locator('#rhea-page').screenshot({animations: 'disabled'});
+    const preview = await page.locator('#rhea-page').screenshot({animations: 'disabled', omitBackground: true});
     fs.writeFileSync(path.join(previewDir, `${id}.png`), preview);
     await page.evaluate(() => { document.querySelectorAll('[data-rhea-slot]').forEach(node => node.innerHTML = ''); });
-    const bitmap = PNG.sync.read(await page.locator('#rhea-page').screenshot({animations: 'disabled'}));
-    if (bitmap.width !== width * renderScale || bitmap.height !== height * renderScale)
+    const bitmap = PNG.sync.read(await page.locator('#rhea-page').screenshot({animations: 'disabled', omitBackground: true}));
+    if (bitmap.width !== Math.round(pageWidth * dialogScale * renderScale) || bitmap.height !== Math.round(pageHeight * dialogScale * renderScale))
       throw new Error(`Unexpected screenshot dimensions for ${id}`);
+
+    // The final half row is transparent when the original has an odd number of rows.
+    if (bitmap.height < height * renderScale || bitmap.width < width * renderScale) {
+      const padded = Buffer.alloc(width * height * renderScale * renderScale * 4);
+      const stride = bitmap.width * 4;
+      for (let y = 0; y < bitmap.height; y++)
+        bitmap.data.copy(padded, y * width * renderScale * 4, y * stride, (y + 1) * stride);
+      bitmap.width = width * renderScale;
+      bitmap.data = padded;
+    }
 
     // Slice nine-pixel rows at action edges to preserve click hit boxes.
     const rows = [];
@@ -300,7 +331,6 @@ try {
           if (nextCodepoint === 0xF000) nextCodepoint = 0xF018; // spacing glyphs use F000–F017
           const codepoint = nextCodepoint++;
           if (codepoint >= 0xF800) throw new Error('Too many glyphs for the reserved Private Use Area');
-          const filename = `g_${codepoint.toString(16)}.png`;
           const pixelWidth = (end - x) * renderScale;
           const piece = new PNG({width: pixelWidth, height: rowHeight * renderScale});
           // Copy this logical slice out of Chromium's scaled RGBA screenshot.
@@ -308,11 +338,17 @@ try {
             const from = (((y * renderScale) + py) * bitmap.width + x * renderScale) * 4;
             bitmap.data.copy(piece.data, py * pixelWidth * 4, from, from + pixelWidth * 4);
           }
-          const pageTextureDir = path.join(textureDir, id);
-          fs.mkdirSync(pageTextureDir, {recursive: true});
-          fs.writeFileSync(path.join(pageTextureDir, filename), PNG.sync.write(piece));
+          // Minecraft trims empty columns off the right of a glyph, which would pull
+          // the rest of the row left. An invisible pixel keeps the full width.
+          const guard = pixelWidth * 4 - 1;
+          if (piece.data[guard] === 0) piece.data[guard] = 1;
+          // Pages share most of their artwork, so slices are named by content and stored once.
+          const filename = `${createHash('sha256').update(`${pixelWidth}:`).update(piece.data).digest('hex').slice(0, 20)}.png`;
+          const texture = path.join(artworkDir, filename);
+          if (!fs.existsSync(texture)) fs.writeFileSync(texture, PNG.sync.write(piece, {deflateLevel: 9}));
+          pageTextures.add(filename);
           // Seven-pixel ascent puts the nine-pixel strip on the dialog text baseline.
-          providers.push({type: 'bitmap', file: `${namespace}:font/${id}/${filename}`, ascent: 7, height: rowHeight,
+          providers.push({type: 'bitmap', file: `${namespace}:font/art/${filename}`, ascent: 7, height: rowHeight,
             chars: [String.fromCodePoint(codepoint)]});
           segments.push({glyph: String.fromCodePoint(codepoint), action: action?.id || null});
         }
@@ -326,7 +362,7 @@ try {
       actions: geometry.actions.map(a => a.id)
     }));
     pageProviders.set(id, providers);
-    freshPages.set(id, {key: cacheKey, slotKeys: pageSlotKeys, shifts: pageShifts});
+    freshPages.set(id, {key: cacheKey, slotKeys: pageSlotKeys, shifts: pageShifts, textures: pageTextures});
     console.log(`Compiled ${id}: ${rows.length} rows, ${geometry.actions.length} actions`);
   }
 
@@ -343,9 +379,9 @@ try {
   // Reusable white shapes are tinted by the runtime. Their fixed codepoints
   // live above the ordinary page glyphs, so page edits cannot move them.
   const shapeProviders = [];
-  const shape = (codepoint, logicalWidth, filledHeight) => {
+  const shape = (codepoint, logicalWidth, filledHeight, bottom = rowHeight) => {
     const png = new PNG({width: logicalWidth * renderScale, height: rowHeight * renderScale});
-    for (let y = (rowHeight - filledHeight) * renderScale; y < png.height; y++) {
+    for (let y = (bottom - filledHeight) * renderScale; y < bottom * renderScale; y++) {
       for (let x = 0; x < png.width; x++) {
         const offset = (y * png.width + x) * 4;
         png.data.fill(255, offset, offset + 4);
@@ -356,7 +392,13 @@ try {
     shapeProviders.push({type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7, height: rowHeight,
       chars: [String.fromCodePoint(codepoint)]});
   };
-  [1, 2, 4, 8, 16, 32].forEach((size, index) => shape(0xF800 + index, size, 9));
+  [1, 2, 4, 8, 16, 32].forEach((size, index) => {
+    if (dialogScale === 1) shape(0xF800 + index, size, 9);
+    else {
+      shape(0xF800 + index, size, 4.5, 4.5);
+      shape(0xF806 + index, size, 4.5);
+    }
+  });
   for (let filled = 1; filled <= 9; filled++) {
     shape(0xF80F + filled, 6, filled);
     shape(0xF81F + filled, 4, filled);
@@ -373,7 +415,8 @@ try {
     fs.copyFileSync(path.join(templateDir, `${id}.json`), path.join(cached, 'template.json'));
     fs.copyFileSync(path.join(previewDir, `${id}.png`), path.join(cached, 'preview.png'));
     fs.copyFileSync(path.join(fontDir, `${fontId}_${id}.json`), path.join(cached, 'font.json'));
-    fs.cpSync(path.join(textureDir, id), path.join(cached, 'textures'), {recursive: true});
+    fs.mkdirSync(path.join(cached, 'textures'));
+    for (const name of meta.textures) fs.copyFileSync(path.join(artworkDir, name), path.join(cached, 'textures', name));
     fs.writeFileSync(path.join(cached, 'meta.json'), JSON.stringify({key: meta.key,
       slotFonts: [...meta.slotKeys].map(key => ({key, ...slotFonts.get(key)})), fontShifts: [...meta.shifts]}));
   }
@@ -407,8 +450,7 @@ try {
       const [fontKey, value] = item.split(':');
       if (fontKey !== key) continue;
       const shift = Number(value);
-      const suffix = shift > 0 ? `p${shift}` : `m${-shift}`;
-      fs.writeFileSync(path.join(fontDir, `${name}_shift_${suffix}.json`), provider(shift));
+      fs.writeFileSync(path.join(fontDir, `${shiftedFont(name, shift)}.json`), provider(shift));
     }
   }
 
@@ -424,7 +466,7 @@ try {
 function pageKey(definition, htmlPath, markdownPath) {
   const digest = createHash('sha256');
   digest.update(fs.readFileSync(fileURLToPath(import.meta.url)));
-  digest.update(JSON.stringify({definition, namespace, fontId, width, height, renderScale,
+  digest.update(JSON.stringify({definition, namespace, fontId, width, height, dialogScale, renderScale,
     bodyFontSize, bodyFontOversample, packVersion}));
   const visit = dir => fs.readdirSync(dir, {withFileTypes: true}).flatMap(entry => {
     const file = path.join(dir, entry.name);
@@ -452,6 +494,67 @@ function selectedKeys(definition) {
   return [...new Set(keys)];
 }
 
+// Convert edges together so adjacent controls cannot claim the same click row.
+function compactGeometry(id, geometry) {
+  const edge = x => Math.round(x * dialogScale);
+  const row = y => Math.round(y * dialogScale / rowHeight) * rowHeight;
+  for (const box of [...geometry.slots, ...geometry.actions, ...geometry.visuals]) {
+    box.width = edge(box.x + box.width) - edge(box.x);
+    box.x = edge(box.x);
+  }
+  for (const slot of geometry.slots) {
+    const lines = Math.floor(slot.height / slot.lineHeight);
+    slot.baseline = (slot.y + slot.baseline) * dialogScale - Math.floor(slot.y * dialogScale);
+    slot.y = Math.floor(slot.y * dialogScale);
+    slot.fontSize *= dialogScale;
+    slot.lineHeight = edge(slot.lineHeight);
+    slot.height = lines * slot.lineHeight;
+  }
+  for (const action of geometry.actions) {
+    // A narrow button straddling a boundary still owns the row containing its center.
+    const top = row(action.y);
+    const bottom = row(action.y + action.height);
+    action.y = top === bottom ? Math.floor((action.y + action.height / 2) * dialogScale / rowHeight) * rowHeight : top;
+    action.height = Math.max(rowHeight, bottom - top);
+  }
+  for (const visual of geometry.visuals) {
+    if (visual.kind === 'horizontal') {
+      visual.y = Math.floor(visual.y * dialogScale);
+      visual.height = Math.floor(9 * dialogScale);
+    } else {
+      const bottom = Math.floor((visual.y + visual.height) * dialogScale / rowHeight) * rowHeight;
+      visual.y = row(visual.y);
+      visual.height = bottom - visual.y;
+      if (visual.height < rowHeight || visual.kind === 'vertical' || visual.width < 8 * visual.points)
+        throw new Error(id + ': unsupported compact visual ' + visual.id);
+    }
+  }
+}
+
+// Minecraft draws a font baseline seven pixels below the top of its nine-pixel row.
+// Each line gets the row it ends in, because later rows paint over earlier ones, and
+// a font variant that moves it back to the exact baseline. Aligned blocks depend on how
+// many lines are shown, so they have one set of placements per line count.
+function placeLines(slot) {
+  const maxLines = Math.floor(slot.height / slot.lineHeight);
+  const lastRow = height / rowHeight - 1;
+  const descent = slot.fontSize * 0.25;
+  const place = count => Array.from({length: count}, (_, line) => {
+    const lift = slot.valign === 'middle' ? (count - 1) / 2 : slot.valign === 'bottom' ? count - 1 : 0;
+    // Half pixels are exact in the sampled font at every supported oversample.
+    const target = Math.round((slot.y + slot.baseline + (line - lift) * slot.lineHeight) * 2) / 2;
+    const row = Math.min(lastRow, Math.max(0, Math.ceil((target + descent) / rowHeight) - 1));
+    return {row, shift: target - row * rowHeight - 7};
+  });
+  return slot.valign === 'top' ? [place(maxLines)] : Array.from({length: maxLines}, (_, i) => place(i + 1));
+}
+
+// Half pixels become a "_5" suffix: resource names cannot contain a dot.
+function shiftedFont(name, shift) {
+  if (shift === 0) return name;
+  return `${name}_shift_${shift > 0 ? 'p' : 'm'}${String(Math.abs(shift)).replace('.', '_')}`;
+}
+
 // Reject geometry that cannot map cleanly to the dialog's glyph rows.
 function validateGeometry(id, geometry, width, height) {
   if (geometry.canvas.width !== width || geometry.canvas.height !== height) throw new Error(`${id}: canvas mismatch`);
@@ -460,8 +563,10 @@ function validateGeometry(id, geometry, width, height) {
   for (const item of entries) {
     if (geometry.slots.includes(item) && !['left', 'center', 'right'].includes(item.align))
       throw new Error(`${id}: unsupported slot alignment ${item.align}`);
-    if (geometry.slots.includes(item) && !Number.isInteger(item.fontShift))
-      throw new Error(`${id}: font shift for ${item.id} must be an integer`);
+    if (geometry.slots.includes(item) && !['top', 'middle', 'bottom'].includes(item.valign))
+      throw new Error(`${id}: unsupported vertical slot alignment ${item.valign}`);
+    if (geometry.slots.includes(item) && item.height < item.lineHeight)
+      throw new Error(`${id}: slot ${item.id} is ${item.height}px tall but its line height is ${item.lineHeight}px`);
     if (!/^[a-z0-9:_-]+$/.test(item.id) || ids.has(item.id)) throw new Error(`${id}: invalid/duplicate target ${item.id}`);
     ids.add(item.id);
     if (item.width <= 0 || item.height <= 0)

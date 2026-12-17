@@ -46,21 +46,28 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
      * @param height region height in pixels
      * @param action containing action ID, or null
      * @param align text alignment
-     * @param fontShift measured vertical text shift in pixels
+     * @param placements glyph row and font of every line, one list per shown line count;
+     *                   a single list when the text starts at the top regardless of its length
      * @param font compiled resource-pack font name
      * @param fontFile local font file bundled beside the template
      * @param fontSize CSS font size in pixels
      * @param fontOversample Minecraft font sampling factor
      * @param lineHeight CSS line height in pixels
      */
-    public record Slot(String id, int x, int y, int width, int height, String action, String align, int fontShift,
-                       String font, String fontFile, double fontSize, int fontOversample, int lineHeight) {
-        public Slot(String id, int x, int y, int width, int height, String action, String align, int fontShift) {
-            this(id, x, y, width, height, action, align, fontShift, null, null, 0, 0, 0);
-        }
+    public record Slot(String id, int x, int y, int width, int height, String action, String align,
+                       List<List<Placement>> placements, String font, String fontFile, double fontSize,
+                       int fontOversample, int lineHeight) {
         /** Pixels between live text lines. */
         public int lineAdvance() { return lineHeight > 0 ? lineHeight : 18; }
+
+        /** Where each line goes when this many lines are shown. */
+        List<Placement> placements(int lineCount) {
+            return placements.size() == 1 ? placements.getFirst() : placements.get(lineCount - 1);
+        }
     }
+
+    /** The glyph row a text line is drawn on, and the font variant that moves it to its exact height. */
+    public record Placement(int row, String font) { }
 
     /** Loads a template and remembers where its generated font files sit in the plugin JAR. */
     public static RheaTemplate read(JavaPlugin plugin, String path) {
@@ -83,6 +90,8 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
                     template.width < 1 || template.width > 1000 || template.height != template.rows.size() * 9) {
                 throw new IllegalArgumentException("Invalid Rhea template");
             }
+            if (template.slots.stream().anyMatch(slot -> slot.placements == null || slot.placements.isEmpty()))
+                throw new IllegalArgumentException("Compile this template again with the current Rhea compiler");
             return template;
         } catch (Exception ex) {
             throw new JsonParseException("Cannot read Rhea template", ex);

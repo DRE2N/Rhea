@@ -27,6 +27,8 @@ for (const id of pages) {
     const png = PNG.sync.read(fs.readFileSync(filename));
     if (png.height !== 9 * renderScale || png.width < 1 || png.width > 240 || png.width % renderScale !== 0)
       throw new Error(`Invalid glyph image ${filename}: ${png.width}×${png.height}`);
+    if (!Array.from({length: png.height}, (_, y) => png.data[((y + 1) * png.width - 1) * 4 + 3]).some(alpha => alpha > 0))
+      throw new Error(`${filename}: Minecraft would trim the empty right edge`);
     glyphs.set(char, png.width / renderScale);
   }
   glyphCount += glyphs.size;
@@ -44,17 +46,19 @@ for (const id of pages) {
       if (!fs.existsSync(path.join(output, 'templates/fonts', slot.fontFile)))
         throw new Error(`${id}: slot ${slot.id} has no runtime font`);
     }
-    if (slot.fontShift) {
-      const renderShift = slot.fontShift - Math.max(0, Math.ceil(slot.fontShift / 9)) * 9;
-      if (renderShift === 0) continue;
-      const suffix = renderShift > 0 ? `p${renderShift}` : `m${-renderShift}`;
-      const shifted = readJson(path.join(output, 'pack/assets', namespace,
-        `font/${slot.font || 'body'}_shift_${suffix}.json`));
-      if (shifted.providers[0]?.shift?.[1] !== renderShift)
-        throw new Error(`${id}: slot ${slot.id} has no matching shifted font`);
+    for (const line of slot.placements.flat()) {
+      if (line.row < 0 || line.row >= page.rows.length) throw new Error(`${id}: slot ${slot.id} is outside the page`);
+      const placed = readJson(path.join(output, 'pack/assets', namespace, `font/${line.font}.json`)).providers[0];
+      const suffix = line.font.match(/_shift_([pm])(\d+(?:_5)?)$/);
+      const shift = suffix ? Number(suffix[2].replace('_', '.')) * (suffix[1] === 'p' ? 1 : -1) : 0;
+      if (placed?.shift?.[1] !== shift) throw new Error(`${id}: slot ${slot.id} has no matching shifted font`);
     }
   }
 
+  const clickable = new Set(page.rows.flat().map(item => item.action));
+  for (const action of page.actions) {
+    if (!clickable.has(action)) throw new Error(`${id}: action ${action} has no clickable glyph row`);
+  }
   for (const row of page.rows) {
     const total = row.reduce((sum, item) => {
       if (!glyphs.has(item.glyph)) throw new Error(`${id}: missing glyph`);

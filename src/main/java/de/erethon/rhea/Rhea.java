@@ -1,13 +1,16 @@
 package de.erethon.rhea;
 
 import io.papermc.paper.dialog.Dialog;
+import io.papermc.paper.dialog.DialogResponseView;
 import io.papermc.paper.registry.data.dialog.ActionButton;
 import io.papermc.paper.registry.data.dialog.DialogBase;
 import io.papermc.paper.registry.data.dialog.action.DialogAction;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
+import io.papermc.paper.registry.data.dialog.input.DialogInput;
 import io.papermc.paper.registry.data.dialog.type.DialogType;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickCallback;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -22,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /** Shows compiled Rhea pages as Paper dialogs. Keep one instance per plugin. */
@@ -97,6 +101,10 @@ public final class Rhea {
         }
     }
 
+    private record Form(List<DialogInput> inputs, Component submit, BiConsumer<Player, DialogResponseView> onSubmit) {
+        static final Form NONE = new Form(List.of(), null, null);
+    }
+
     /** Starts a dialog with fluent bindings for live text and actions. */
     public DialogBuilder dialog(RheaTemplate template, Component title, Component closeLabel) {
         return new DialogBuilder(template, title, closeLabel);
@@ -118,6 +126,9 @@ public final class Rhea {
         private final Map<String, Component> hovers = new HashMap<>();
         private final Map<String, Meter> meters = new HashMap<>();
         private final Map<String, BarSeries> charts = new HashMap<>();
+        private List<DialogInput> inputs = List.of();
+        private Component submitLabel;
+        private BiConsumer<Player, DialogResponseView> onSubmit;
 
         private DialogBuilder(RheaTemplate template, Component title, Component closeLabel) {
             this.template = Objects.requireNonNull(template);
@@ -168,6 +179,19 @@ public final class Rhea {
             return this;
         }
 
+        /** Puts native input fields below the page. Add {@link #submit} to read them. */
+        public DialogBuilder inputs(List<DialogInput> value) {
+            inputs = List.copyOf(value);
+            return this;
+        }
+
+        /** Adds a native submit button beside the close button. The dialog closes before the callback runs. */
+        public DialogBuilder submit(Component label, BiConsumer<Player, DialogResponseView> callback) {
+            submitLabel = Objects.requireNonNull(label);
+            onSubmit = Objects.requireNonNull(callback);
+            return this;
+        }
+
         /** Opens the completed dialog for a player. */
         public void show(Player player) {
             Map<String, List<SlotLine>> fitted = new HashMap<>(lineSlots);
@@ -182,7 +206,8 @@ public final class Rhea {
                 if (fitted.putIfAbsent(entry.getKey(), lines) != null)
                     throw new IllegalArgumentException("Slot " + slot.id() + " has both text and lines");
             }
-            Rhea.this.show(player, template, title, closeLabel, fitted, actions, hovers, meters, charts);
+            Rhea.this.show(player, template, title, closeLabel, fitted, actions, hovers, meters, charts,
+                    new Form(inputs, submitLabel, onSubmit));
         }
     }
 
@@ -260,12 +285,12 @@ public final class Rhea {
     public void show(Player player, RheaTemplate template, Component title, Component closeLabel,
                      Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
                      Map<String, Component> hovers) {
-        show(player, template, title, closeLabel, slots, actions, hovers, Map.of(), Map.of());
+        show(player, template, title, closeLabel, slots, actions, hovers, Map.of(), Map.of(), Form.NONE);
     }
 
     private void show(Player player, RheaTemplate template, Component title, Component closeLabel,
                      Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
-                     Map<String, Component> hovers, Map<String, Meter> meters, Map<String, BarSeries> charts) {
+                     Map<String, Component> hovers, Map<String, Meter> meters, Map<String, BarSeries> charts, Form form) {
         Objects.requireNonNull(player);
         Objects.requireNonNull(template);
         Key uiFont = Key.key(template.font());
@@ -275,7 +300,7 @@ public final class Rhea {
             Meter meter = entry.getValue();
             if ("horizontal".equals(visual.kind())) {
                 int pixels = (int) Math.round(visual.width() * meter.fraction());
-                addVisual(overlays, template, visual.y() / 9, visual.x(), horizontalFill(pixels), meter.color());
+                addVisual(overlays, template, visual.y() / 9, visual.x(), horizontalFill(pixels, visual.y() % 9 != 0), meter.color());
             } else if ("vertical".equals(visual.kind())) {
                 int pixels = (int) Math.round(visual.height() * meter.fraction());
                 for (int row = 0; row < visual.height() / 9; row++) {
@@ -309,19 +334,13 @@ public final class Rhea {
             RheaTemplate.Slot slot = template.slot(entry.getKey());
             int maxLines = slot.height() / slot.lineAdvance();
             if (entry.getValue().size() > maxLines) throw new IllegalArgumentException("Slot " + slot.id() + " exceeds " + maxLines + " lines");
+            if (entry.getValue().isEmpty()) continue;
+            List<RheaTemplate.Placement> placements = slot.placements(entry.getValue().size());
             for (int i = 0; i < entry.getValue().size(); i++) {
-                // Later bitmap rows cover earlier text. Draw downward-shifted
-                // text on a later row, then offset its font back to the same pixels.
-                int rowAdvance = Math.max(0, Math.ceilDiv(slot.fontShift(), 9));
-                int renderShift = slot.fontShift() - rowAdvance * 9;
-                int row = (slot.y() + 7 + i * slot.lineAdvance()) / 9 + rowAdvance;
-                if (row >= template.rows().size()) throw new IllegalArgumentException("Slot line outside page");
+                RheaTemplate.Placement placement = placements.get(i);
                 SlotLine slotLine = entry.getValue().get(i);
                 if (slotLine.width() > slot.width()) throw new IllegalArgumentException("Slot line exceeds width of " + slot.id());
-                String slotFontName = slot.font() == null ? "body" : slot.font();
-                Key slotFont = renderShift == 0 ? Key.key(template.namespace(), slotFontName) : Key.key(template.namespace(),
-                        slotFontName + "_shift_" + (renderShift > 0 ? "p" + renderShift : "m" + -renderShift));
-                Component content = slotLine.content().font(slotFont);
+                Component content = slotLine.content().font(Key.key(template.namespace(), placement.font()));
                 if (slot.action() != null) content = interactive(content, slot.action(), player, actions, hovers);
                 double offset = switch (slot.align() == null ? "left" : slot.align()) {
                     case "center" -> Math.floor((slot.width() - slotLine.width()) * 2) / 4;
@@ -331,7 +350,7 @@ public final class Rhea {
                 Component overlay = Component.text(spaces(-template.width()) + spaces(slot.x() + offset), NamedTextColor.WHITE)
                         .font(uiFont).append(content)
                         .append(Component.text(spaces(template.width() - slot.x() - offset - slotLine.width())).font(uiFont));
-                overlays.computeIfAbsent(row, ignored -> new ArrayList<>()).add(overlay);
+                overlays.computeIfAbsent(placement.row(), ignored -> new ArrayList<>()).add(overlay);
             }
         }
         Component body = Component.empty().shadowColor(ShadowColor.none());
@@ -353,28 +372,41 @@ public final class Rhea {
             if (row + 1 < template.rows().size()) body = body.append(Component.newline());
         }
         Component bodyComponent = body;
+        int buttonWidth = Math.min(120, Math.max(70, template.width() / 4));
+        ActionButton close = ActionButton.builder(closeLabel).width(buttonWidth)
+                .action(DialogAction.staticAction(ClickEvent.callback(audience -> {
+                    if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
+                        Bukkit.getScheduler().runTask(plugin, clicked::closeDialog);
+                    }
+                }))).build();
+        DialogType type = form.onSubmit() == null ? DialogType.notice(close)
+                : DialogType.confirmation(ActionButton.builder(form.submit()).width(buttonWidth)
+                        .action(DialogAction.customClick((response, audience) -> {
+                            if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
+                                Bukkit.getScheduler().runTask(plugin, () -> {
+                                    clicked.closeDialog();
+                                    form.onSubmit().accept(clicked, response);
+                                });
+                            }
+                        }, ClickCallback.Options.builder().build())).build(), close);
         Dialog dialog = Dialog.create(builder -> builder.empty()
                 .base(DialogBase.builder(title)
                         .pause(false)
                         .afterAction(DialogBase.DialogAfterAction.NONE)
                         // The client reserves eight pixels of internal padding and centers each text line.
                         .body(List.of(DialogBody.plainMessage(bodyComponent, Math.min(1024, template.width() + 24))))
+                        .inputs(form.inputs())
                         .build())
-                .type(DialogType.notice(ActionButton.builder(closeLabel).width(120)
-                        .action(DialogAction.staticAction(ClickEvent.callback(audience -> {
-                            if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
-                                Bukkit.getScheduler().runTask(plugin, clicked::closeDialog);
-                            }
-                        }))).build())));
+                .type(type));
         player.showDialog(dialog);
     }
 
-    private static String horizontalFill(int pixels) {
+    private static String horizontalFill(int pixels, boolean lowerHalf) {
         StringBuilder result = new StringBuilder();
         for (int bit = 5; bit >= 0; bit--) {
             int size = 1 << bit;
             while (pixels >= size) {
-                result.append((char) (0xF800 + bit));
+                result.append((char) ((lowerHalf ? 0xF806 : 0xF800) + bit));
                 pixels -= size;
             }
         }
@@ -388,7 +420,7 @@ public final class Rhea {
         int width = 0;
         for (int i = 0; i < glyphs.length(); i++) {
             char glyph = glyphs.charAt(i);
-            width += glyph >= 0xF820 ? 4 : glyph >= 0xF810 ? 6 : 1 << (glyph - 0xF800);
+            width += glyph >= 0xF820 ? 4 : glyph >= 0xF810 ? 6 : 1 << ((glyph - 0xF800) % 6);
             fill = fill.append(Component.text(String.valueOf(glyph), color).font(Key.key(template.font())))
                     .append(Component.text(MINUS_ONE).font(Key.key(template.font())));
         }

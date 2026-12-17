@@ -39,12 +39,34 @@ class RheaTextTest {
     @Test
     void shortensTextToSlotHeight() throws IOException {
         RheaText font = font();
-        var slot = new RheaTemplate.Slot("greeting", 0, 0, 80, 18, null, "left", 0);
+        var slot = new RheaTemplate.Slot("greeting", 0, 0, 80, 18, null, "left", List.of(List.of(new RheaTemplate.Placement(1, "slot"))),
+                "slot", "slot.ttf", 16, 4, 18);
         List<Rhea.SlotLine> lines = font.fit(Component.text("A long greeting for every traveller who opens the journal"), slot);
 
         assertEquals(1, lines.size());
         assertTrue(lines.getFirst().width() <= slot.width());
         assertTrue(plain(lines.getFirst().content()).endsWith("…"));
+    }
+
+    @Test
+    void measuresEveryCharacterOnItsOwn() throws IOException {
+        RheaText font = font();
+        String text = "AV To fi";
+
+        assertEquals(text.codePoints().mapToDouble(c -> font.width(Character.toString(c), false)).sum(), font.width(text, false));
+        assertEquals(6, font.width("\uE123", false));
+    }
+
+    @Test
+    void placesAlignedBlocksByTheirLineCount() {
+        var one = new RheaTemplate.Placement(2, "slot");
+        var first = new RheaTemplate.Placement(1, "slot_shift_p3");
+        var second = new RheaTemplate.Placement(3, "slot_shift_m2_5");
+        var slot = new RheaTemplate.Slot("status", 0, 0, 80, 36, null, "center", List.of(List.of(one), List.of(first, second)),
+                "slot", "slot.ttf", 16, 4, 18);
+
+        assertEquals(List.of(one), slot.placements(1));
+        assertEquals(List.of(first, second), slot.placements(2));
     }
 
     private static String plain(Component component) {

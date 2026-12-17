@@ -11,13 +11,17 @@ import java.awt.font.FontRenderContext;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Measures and wraps live text against a font bundled in a Rhea pack. */
 public final class RheaText {
+    private static final double MISSING_ADVANCE = 6;
 
     private final Font font;
     private final int oversample;
     private final FontRenderContext metrics = new FontRenderContext(null, true, false);
+    private final Map<Integer, Double> advances = new ConcurrentHashMap<>();
 
     /**
      * Loads a font with the same size and oversample as its resource-pack provider.
@@ -55,8 +59,15 @@ public final class RheaText {
      * @return advance in dialog pixels
      */
     public double width(String value, boolean bold) {
-        double advance = font.getStringBounds(value, metrics).getWidth() / oversample;
+        double advance = value.codePoints().mapToDouble(this::advance).sum();
         return Math.rint(advance * 4) / 4 + (bold ? value.codePointCount(0, value.length()) : 0);
+    }
+
+    // Minecraft places every character on its own, without kerning or ligatures. Characters
+    // missing from the font become its placeholder box, which is six pixels wide.
+    private double advance(int codepoint) {
+        return advances.computeIfAbsent(codepoint, key -> !font.canDisplay(key) ? MISSING_ADVANCE
+                : font.getStringBounds(Character.toString(key), metrics).getWidth() / oversample);
     }
 
     /** Wraps text into as many lines as needed. Styles and click events survive wrapping.
