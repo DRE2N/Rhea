@@ -83,6 +83,8 @@ Put these inside a `#rhea-page`:
 
 `theme/paint.py` paints the backdrops, panels, and buttons that the Erethon menus share. It needs Python with Pillow and NumPy. Run `python paint.py` from `theme` to repaint every menu, or name the ones you want, such as `python paint.py aergia hecate`. The images go straight into each plugin's `src/main/rhea/assets` folder.
 
+`theme/panel_glyphs.py` paints the same ink panel as font tiles for text displays in the world, such as the Factions building holograms. It writes the tiles, icons and font definitions into the plugin's `src/main/pack` folder; its docstring lists the code points.
+
 ## Show a Rhea UI
 
 I highly recommend looking at the example plugin for a full working example.
