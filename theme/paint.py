@@ -1,6 +1,7 @@
 """Paints the backdrops and brush strokes of the Erethon menus.
 
-Usage: python paint.py [menu ...]      menus: aergia athena hecate factions hephaestus
+Usage: python paint.py [menu[:image] ...]      for example: python paint.py factions athena:back
+Menus: aergia athena atlas hecate factions hephaestus questsxl
 Needs Pillow and numpy. Every result is seeded, so running it again gives the same files.
 """
 import sys
@@ -80,6 +81,26 @@ def swash(width, height, color, under, seed, ends=(5, 14), dry=.35, shift=(2.5, 
     return Image.fromarray((np.clip(data, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA')
 
 
+def back(width=26, height=20, seed=90, scale=6):
+    """Small arrow to the left: a shaft and two short strokes for its head. Sizes are GUI pixels."""
+    w, h = width * scale, height * scale
+    rng = np.random.default_rng(seed)
+
+    def brushed(length, breadth, angle, cx, cy):
+        mask = Image.fromarray(stroke(rng, int(length * scale), int(breadth * scale), 4, .22, (.03, .16), .1)).rotate(angle, Image.BICUBIC, expand=True)
+        layer = Image.new('F', (w, h))
+        layer.paste(mask, (int(cx * scale - mask.width / 2), int(cy * scale - mask.height / 2)))
+        return np.asarray(layer).clip(0, 1)
+    arrow = np.maximum.reduce([brushed(20, 3.6, 0, 13.5, 9.6), brushed(10, 3.6, 41, 6.4, 6.6), brushed(10, 3.6, -41, 6.4, 12.6)])
+    # A darker stroke beneath keeps it readable on bright paint.
+    under = np.roll(arrow, (int(.9 * scale), int(.9 * scale)), (0, 1))
+    under[:int(.9 * scale)], under[:, :int(.9 * scale)] = 0, 0
+    cover = arrow + under * .85 * (1 - arrow)
+    paint = np.array((240, 226, 196), np.float32) / 255 * (1 + (noise(rng, h, w, 4, w * .4)[..., None] - .5) * .16)
+    rgb = (paint * arrow[..., None] + np.array(INK) * (under * .85 * (1 - arrow))[..., None]) / np.maximum(cover, 1e-3)[..., None]
+    return Image.fromarray((np.clip(np.dstack([rgb, cover]), 0, 1) * 255 + .5).astype(np.uint8), 'RGBA')
+
+
 TOWN, CASTLE, HARBOUR = (.065, .28, .72, .597), (.21, .25, .93, .676), (.10, .22, .66, .687)
 RED_SET = dict(color=RED, under=RED_UNDER)
 SLATE_SET = dict(color=SLATE, under=SLATE_UNDER, glow=.12)
@@ -138,6 +159,8 @@ MENUS = {
         'ability-2': lambda: swash(181, 45, **SLATE_SET, seed=75, ends=(5, 12)),
         'button': lambda: swash(155, 35, **RED_SET, seed=76, ends=(4, 12)),
     }),
+    'atlas': ('Atlas/src/main/rhea/assets', {}),
+    'questsxl': ('QuestsXL/plugin/src/main/rhea/assets', {}),
     'hephaestus': ('Hephaestus/src/main/rhea/assets', {
         'backdrop': lambda: backdrop(432, 306, 'erethon-arvisburg.webp', CASTLE, 98, 16, (.66, .86)),
         'row-1': lambda: swash(404, 30, **SLATE_SET, seed=81, ends=(5, 18)),
@@ -147,10 +170,16 @@ MENUS = {
     }),
 }
 
-for name in sys.argv[1:] or MENUS:
+for folder, images in MENUS.values():
+    images['back'] = back
+
+for argument in sys.argv[1:] or MENUS:
+    name, _, only = argument.partition(':')
     folder, images = MENUS[name]
     target = SOURCES / folder
     target.mkdir(parents=True, exist_ok=True)
     for image, make in images.items():
+        if only and image != only:
+            continue
         make().save(target / f'paint-{image}.png', optimize=True)
         print(name, image, (target / f'paint-{image}.png').stat().st_size // 1024, 'KB')

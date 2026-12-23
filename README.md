@@ -129,6 +129,18 @@ rhea.dialog(page, Component.text("Rename"), Component.text("Close"))
     .show(player);
 ```
 
+## Back button
+
+Author an element with `data-rhea-action="back"`, usually a small arrow in the header. Rhea binds it on its own: it leads to the page whose click opened this one, or closes the window if a command or an NPC opened it. One page therefore works both ways. The trail is shared between plugins.
+
+Tabs and list pages should not become steps of their own. Give them a common route and say how to open the page with current data:
+
+```java
+dialog.route("ledger", clicked -> showOverview(clicked, faction));
+```
+
+Inventory menus join in with `rhea.enter(player, "jewellery", this::open)` when they open and `rhea.back(player)` on their back button.
+
 `RheaPrompt` shows notices, lists of choices, confirmations and text prompts. It wraps and pages long texts. Your plugin authors the pages it needs; `RheaPrompt.pages()` lists them, and the Javadoc names their slots and actions.
 
 Basic Javadocs are available [here](https://repo.erethon.de/javadoc/snapshots/de/erethon/rhea/Rhea/0.1.0-SNAPSHOT/raw/de/erethon/rhea/package-summary.html).

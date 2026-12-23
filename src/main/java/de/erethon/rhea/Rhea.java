@@ -39,6 +39,8 @@ public final class Rhea {
     private static final int[] NEGATIVE_WIDTHS = {512, 256, 128, 64, 32, 16, 8, 4, 2, 1};
     private static final char[] NEGATIVE_GLYPHS = {'\uF001', '\uF002', '\uF003', '\uF004', '\uF005',
             '\uF006', '\uF007', '\uF008', '\uF009', '\uF000'};
+    /** Authored action that leads back. */
+    private static final String BACK = "back";
     private static final int[] POSITIVE_WIDTHS = {512, 256, 128, 64, 32, 16, 8, 4, 2, 1};
     private static final char[] POSITIVE_GLYPHS = {'\uF013', '\uF012', '\uF011', '\uF010', '\uF00F',
             '\uF00E', '\uF00D', '\uF00C', '\uF00B', '\uF00A'};
@@ -110,6 +112,50 @@ public final class Rhea {
         return new DialogBuilder(template, title, closeLabel);
     }
 
+    /**
+     * Leads back to the window the player came from, or closes the current one if it was opened directly.
+     * Pages with an authored {@code back} action do this on their own.
+     */
+    public void back(Player player) {
+        Consumer<Player> previous = RheaTrail.of(plugin, player).back(System.currentTimeMillis());
+        if (previous == null) player.closeDialog();
+        else previous.accept(player);
+    }
+
+    /**
+     * Creates a click event for a link inside live text. The page it opens leads back like one opened by an action.
+     * @param player the only player whose clicks count
+     * @param action runs on the main thread
+     */
+    public ClickEvent click(Player player, Consumer<Player> action) {
+        return ClickEvent.callback(audience -> {
+            if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    RheaTrail.of(plugin, clicked).click(System.currentTimeMillis());
+                    action.accept(clicked);
+                });
+            }
+        });
+    }
+
+    /**
+     * Says that a click in an inventory menu is about to open another window, so that window leads back to the menu.
+     * Clicks on Rhea pages do this on their own.
+     */
+    public void clicked(Player player) {
+        RheaTrail.of(plugin, player).click(System.currentTimeMillis());
+    }
+
+    /**
+     * Puts a window that is not a Rhea page, such as an inventory menu, on the player's trail.
+     * Call it when the window opens, and {@link #back} from its back button.
+     * @param route name of the window; opening the same route again does not add another step
+     * @param reopen opens the window again
+     */
+    public void enter(Player player, String route, Consumer<Player> reopen) {
+        RheaTrail.of(plugin, player).enter(plugin.getName() + ":" + route, reopen, System.currentTimeMillis());
+    }
+
     /** Returns the slot's compiled font for measuring or paginating text. */
     public RheaText text(RheaTemplate template, String slotId) {
         return fontFor(template, template.slot(slotId));
@@ -129,11 +175,26 @@ public final class Rhea {
         private List<DialogInput> inputs = List.of();
         private Component submitLabel;
         private BiConsumer<Player, DialogResponseView> onSubmit;
+        private String route;
+        private Consumer<Player> reopen = this::show;
 
         private DialogBuilder(RheaTemplate template, Component title, Component closeLabel) {
             this.template = Objects.requireNonNull(template);
             this.title = Objects.requireNonNull(title);
             this.closeLabel = Objects.requireNonNull(closeLabel);
+            route = template.id();
+        }
+
+        /**
+         * Sets how the page appears on the way back. Pages that share a route, such as the tabs of a window, are
+         * one step. By default every template is a step of its own and reopens with the same content.
+         * @param id name of the step, unique within the plugin
+         * @param reopen opens the page again with current data
+         */
+        public DialogBuilder route(String id, Consumer<Player> reopen) {
+            route = Objects.requireNonNull(id);
+            this.reopen = Objects.requireNonNull(reopen);
+            return this;
         }
 
         /** Fills a live slot, measuring and wrapping with its CSS font. */
@@ -206,6 +267,7 @@ public final class Rhea {
                 if (fitted.putIfAbsent(entry.getKey(), lines) != null)
                     throw new IllegalArgumentException("Slot " + slot.id() + " has both text and lines");
             }
+            Rhea.this.enter(player, route, reopen);
             Rhea.this.show(player, template, title, closeLabel, fitted, actions, hovers, meters, charts,
                     new Form(inputs, submitLabel, onSubmit));
         }
@@ -293,6 +355,10 @@ public final class Rhea {
                      Map<String, Component> hovers, Map<String, Meter> meters, Map<String, BarSeries> charts, Form form) {
         Objects.requireNonNull(player);
         Objects.requireNonNull(template);
+        if (template.actions().contains(BACK) && !actions.containsKey(BACK)) {
+            actions = new HashMap<>(actions);
+            actions.put(BACK, this::back);
+        }
         Key uiFont = Key.key(template.font());
         Map<Integer, List<Component>> overlays = new HashMap<>();
         for (var entry : meters.entrySet()) {
@@ -376,7 +442,10 @@ public final class Rhea {
         ActionButton close = ActionButton.builder(closeLabel).width(buttonWidth)
                 .action(DialogAction.staticAction(ClickEvent.callback(audience -> {
                     if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
-                        Bukkit.getScheduler().runTask(plugin, clicked::closeDialog);
+                        Bukkit.getScheduler().runTask(plugin, () -> {
+                            RheaTrail.of(plugin, clicked).clear();
+                            clicked.closeDialog();
+                        });
                     }
                 }))).build();
         DialogType type = form.onSubmit() == null ? DialogType.notice(close)
@@ -385,6 +454,7 @@ public final class Rhea {
                             if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
                                 Bukkit.getScheduler().runTask(plugin, () -> {
                                     clicked.closeDialog();
+                                    RheaTrail.of(plugin, clicked).click(System.currentTimeMillis());
                                     form.onSubmit().accept(clicked, response);
                                 });
                             }
@@ -431,11 +501,7 @@ public final class Rhea {
     private Component interactive(Component component, String action, Player player,
                                   Map<String, Consumer<Player>> actions, Map<String, Component> hovers) {
         Consumer<Player> callback = actions.get(action);
-        if (callback != null) component = component.clickEvent(ClickEvent.callback(audience -> {
-            if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
-                Bukkit.getScheduler().runTask(plugin, () -> callback.accept(clicked));
-            }
-        }));
+        if (callback != null) component = component.clickEvent(click(player, callback));
         Component hover = hovers.get(action);
         if (hover != null) component = component.hoverEvent(HoverEvent.showText(hover));
         return component;

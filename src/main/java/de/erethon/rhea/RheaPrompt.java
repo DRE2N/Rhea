@@ -4,6 +4,7 @@ import io.papermc.paper.dialog.DialogResponseView;
 import io.papermc.paper.registry.data.dialog.input.DialogInput;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -76,22 +77,32 @@ public final class RheaPrompt {
 
     /** Shows text with any number of choices, or a plain notice when there are none. */
     public void show(Player player, Labels labels, Component title, List<Component> body, List<Choice> choices) {
-        show(player, labels, title, body, List.copyOf(choices), 0, 0);
+        show(player, labels, title, body, List.copyOf(choices), null, 0, 0);
+    }
+
+    /**
+     * Shows text with choices that change while the player looks at other windows.
+     * @param reopen opens the window with current data when the player comes back to it
+     */
+    public void show(Player player, Labels labels, Component title, List<Component> body, List<Choice> choices,
+                     Consumer<Player> reopen) {
+        show(player, labels, title, body, List.copyOf(choices), Objects.requireNonNull(reopen), 0, 0);
     }
 
     private void show(Player player, Labels labels, Component title, List<Component> body, List<Choice> choices,
-                      int bodyPage, int first) {
+                      Consumer<Player> reopen, int bodyPage, int first) {
         int count = shown(choices.size(), first);
         RheaTemplate template = templates.get(count == 0 ? "prompt-message" : "prompt-" + count);
         boolean paged = choices.size() > MAX_CHOICES;
         Rhea.DialogBuilder page = page(template, labels, title, body, bodyPage,
-                (clicked, target) -> show(clicked, labels, title, body, choices, target, first));
+                (clicked, target) -> show(clicked, labels, title, body, choices, reopen, target, first));
+        if (reopen != null) page.route(route(title), reopen);
         int own = paged ? count - 1 : count;
         for (int i = 0; i < own; i++) bind(page, "option:" + i, "option_" + i, choices.get(first + i));
         if (paged) {
             int next = first + own >= choices.size() ? 0 : first + own;
             bind(page, "option:" + own, "option_" + own, new Choice(labels.more(), null,
-                    clicked -> show(clicked, labels, title, body, choices, bodyPage, next), false));
+                    clicked -> show(clicked, labels, title, body, choices, reopen, bodyPage, next), false));
         }
         page.show(player);
     }
@@ -135,6 +146,7 @@ public final class RheaPrompt {
         Rhea.DialogBuilder page = rhea.dialog(template, labels.window(), labels.close())
                 .slot("title", title)
                 .lines("body", pages.get(current));
+        page.route(route(title), page::show);
         if (pages.size() > 1 && turn != null) {
             page.slot("body_page", Component.text((current + 1) + " / " + pages.size()));
             page.slot("body_previous", Component.text("‹")).slot("body_next", Component.text("›"));
@@ -142,6 +154,10 @@ public final class RheaPrompt {
             page.action("body:next", clicked -> turn.accept(clicked, (current + 1) % pages.size()));
         }
         return page;
+    }
+
+    private static String route(Component title) {
+        return "prompt:" + PlainTextComponentSerializer.plainText().serialize(title);
     }
 
     /** Splits lines into pages and drops blank lines at the top and bottom of each. */
