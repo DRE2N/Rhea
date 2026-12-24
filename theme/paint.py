@@ -173,13 +173,14 @@ MENUS = {
 for folder, images in MENUS.values():
     images['back'] = back
 
-for argument in sys.argv[1:] or MENUS:
-    name, _, only = argument.partition(':')
-    folder, images = MENUS[name]
-    target = SOURCES / folder
-    target.mkdir(parents=True, exist_ok=True)
-    for image, make in images.items():
-        if only and image != only:
-            continue
-        make().save(target / f'paint-{image}.png', optimize=True)
-        print(name, image, (target / f'paint-{image}.png').stat().st_size // 1024, 'KB')
+if __name__ == '__main__':
+    for argument in sys.argv[1:] or MENUS:
+        name, _, only = argument.partition(':')
+        folder, images = MENUS[name]
+        target = SOURCES / folder
+        target.mkdir(parents=True, exist_ok=True)
+        for image, make in images.items():
+            if only and image != only:
+                continue
+            make().save(target / f'paint-{image}.png', optimize=True)
+            print(name, image, (target / f'paint-{image}.png').stat().st_size // 1024, 'KB')
