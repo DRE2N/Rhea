@@ -13,6 +13,7 @@ SOURCES = HERE.parent.parent
 SCALE = 3
 INK = np.array([13, 18, 20], np.float32) / 255
 RED, RED_UNDER = (166, 22, 24), (74, 10, 14)
+GREEN, GREEN_UNDER = (46, 122, 58), (16, 52, 26)
 SLATE, SLATE_UNDER = (39, 48, 52), (22, 28, 31)
 STEEL, STEEL_UNDER = (62, 75, 80), (27, 34, 37)
 PANEL = (23, 30, 33)
@@ -103,6 +104,7 @@ def back(width=26, height=20, seed=90, scale=6):
 
 TOWN, CASTLE, HARBOUR = (.065, .28, .72, .597), (.21, .25, .93, .676), (.10, .22, .66, .687)
 RED_SET = dict(color=RED, under=RED_UNDER)
+GREEN_SET = dict(color=GREEN, under=GREEN_UNDER)
 SLATE_SET = dict(color=SLATE, under=SLATE_UNDER, glow=.12)
 STEEL_SET = dict(color=STEEL, under=STEEL_UNDER, glow=.12)
 PANEL_SET = dict(color=PANEL, under=None, glow=.07, ends=(5, 7), dry=.2)
@@ -167,6 +169,10 @@ MENUS = {
         'card-2': lambda: swash(168, 212, **SLATE_SET, seed=102, ends=(5, 9)),
         'card-3': lambda: swash(168, 212, **SLATE_SET, seed=103, ends=(5, 9)),
         'button-small': lambda: swash(110, 28, **STEEL_SET, seed=104, ends=(4, 8)),
+        'button-yes': lambda: swash(110, 28, **GREEN_SET, seed=105, ends=(4, 8)),
+        'tile-1': lambda: swash(160, 49, **SLATE_SET, seed=106, ends=(5, 10)),
+        'tile-2': lambda: swash(160, 49, **SLATE_SET, seed=107, ends=(5, 10)),
+        'tile-3': lambda: swash(160, 49, **SLATE_SET, seed=108, ends=(5, 10)),
     }),
     'hephaestus': ('Hephaestus/src/main/rhea/assets', {
         'backdrop': lambda: backdrop(432, 306, 'erethon-arvisburg.webp', CASTLE, 98, 16, (.66, .86)),
