@@ -1,7 +1,7 @@
 """Paints the backdrops and brush strokes of the Erethon menus.
 
 Usage: python paint.py [menu[:image] ...]      for example: python paint.py factions athena:back
-Menus: aergia athena atlas hecate factions hephaestus questsxl
+Menus: aergia ariadne athena atlas hecate factions hephaestus questsxl
 Needs Pillow and numpy. Every result is seeded, so running it again gives the same files.
 """
 import sys
@@ -161,6 +161,13 @@ MENUS = {
     }),
     'atlas': ('Atlas/src/main/rhea/assets', {}),
     'questsxl': ('QuestsXL/plugin/src/main/rhea/assets', {}),
+    'ariadne': ('Ariadne/src/main/rhea/assets', {
+        'backdrop': lambda: backdrop(540, 306, 'erethon-forest.webp', (.04, .30, .76, .60), 98, 17, (.50, .74), 1.45),
+        'card-1': lambda: swash(168, 212, **SLATE_SET, seed=101, ends=(5, 9)),
+        'card-2': lambda: swash(168, 212, **SLATE_SET, seed=102, ends=(5, 9)),
+        'card-3': lambda: swash(168, 212, **SLATE_SET, seed=103, ends=(5, 9)),
+        'button-small': lambda: swash(110, 28, **STEEL_SET, seed=104, ends=(4, 8)),
+    }),
     'hephaestus': ('Hephaestus/src/main/rhea/assets', {
         'backdrop': lambda: backdrop(432, 306, 'erethon-arvisburg.webp', CASTLE, 98, 16, (.66, .86)),
         'row-1': lambda: swash(404, 30, **SLATE_SET, seed=81, ends=(5, 18)),
