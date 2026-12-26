@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -50,7 +51,7 @@ public final class Rhea {
 
     private final JavaPlugin plugin;
     private final RheaText text;
-    private final Map<String, RheaText> slotFonts = new HashMap<>();
+    private final Map<String, RheaText> slotFonts = new ConcurrentHashMap<>();
     private final RheaLive updates;
 
     /** Uses the plugin scheduler for click callbacks and the close button.
@@ -477,6 +478,15 @@ public final class Rhea {
         show(player, template, title, closeLabel, lines, actions, hovers);
     }
 
+    /**
+     * Loads everything a page needs, which otherwise happens while it opens for the first time. Can be called off the main thread.
+     * @param template compiled page
+     */
+    public void prepare(RheaTemplate template) {
+        template.slots().stream().filter(slot -> slot.fontFile() != null).map(slot -> fontFor(template, slot)).distinct().forEach(RheaText::prepare);
+        paint(null, template, Component.empty(), Component.empty(), Map.of(), Map.of(), Map.of(), Decor.NONE, Form.NONE);
+    }
+
     private RheaText fontFor(RheaTemplate template, RheaTemplate.Slot slot) {
         if (slot.fontFile() == null) {
             if (text == null) throw new IllegalStateException("This template needs a RheaText or compiled slot fonts");
@@ -594,6 +604,13 @@ public final class Rhea {
                      Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
                      Map<String, Component> hovers, Decor decor, Form form) {
         Objects.requireNonNull(player);
+        player.showDialog(paint(player, template, title, closeLabel, slots, actions, hovers, decor, form));
+    }
+
+    /** @param player the only player whose clicks count, null for a dialog that nobody sees */
+    private Dialog paint(Player player, RheaTemplate template, Component title, Component closeLabel,
+                         Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
+                         Map<String, Component> hovers, Decor decor, Form form) {
         Objects.requireNonNull(template);
         if (template.actions().contains(BACK) && !actions.containsKey(BACK)) {
             actions = new HashMap<>(actions);
@@ -713,7 +730,7 @@ public final class Rhea {
         DialogType type = form.onSubmit() == null ? DialogType.notice(close)
                 : DialogType.confirmation(ActionButton.builder(form.submit()).width(buttonWidth)
                         .action(submit(player, form)).build(), close);
-        Dialog dialog = Dialog.create(builder -> builder.empty()
+        return Dialog.create(builder -> builder.empty()
                 .base(DialogBase.builder(title)
                         .pause(false)
                         .afterAction(DialogBase.DialogAfterAction.NONE)
@@ -722,7 +739,6 @@ public final class Rhea {
                         .inputs(form.inputs())
                         .build())
                 .type(type));
-        player.showDialog(dialog);
     }
 
     /** Paints the areas of a map, puts markers on top and covers them with their click areas. */

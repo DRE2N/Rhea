@@ -41,6 +41,11 @@ public final class RheaText {
         this.oversample = oversample;
     }
 
+    /** Measures the usual characters once. The first measurement of all starts the font engine, which takes a while. */
+    void prepare() {
+        for (int character = ' '; character <= 0xFF; character++) advance(character);
+    }
+
     /** Measures a plain line and removes its text shadow.
      * @param value text to render
      * @param color text color
