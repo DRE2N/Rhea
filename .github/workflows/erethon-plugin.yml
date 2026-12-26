@@ -1,0 +1,116 @@
+# Builds and tests one Erethon project. The other repositories call this file, so a change here applies to all of them.
+name: Erethon plugin
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Folder the project is checked out to. Builds look for Rhea next to it.
+        required: true
+        type: string
+      postgres:
+        description: Start an empty Postgres database for the tests
+        default: false
+        type: boolean
+      publish:
+        description: Publish the snapshot after a push, so the other plugins compile against the current version
+        default: false
+        type: boolean
+      release:
+        description: 'Update the "latest" development build on GitHub after a push. The caller has to allow writing contents.'
+        default: false
+        type: boolean
+    secrets:
+      ERETHON_MAVEN_USERNAME:
+        required: false
+      ERETHON_MAVEN_PASSWORD:
+        required: false
+
+concurrency:
+  group: ${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test
+    # Rhea pins Playwright 1.56.1, which has no Chromium build for Ubuntu 26.04 (ubuntu-latest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        # No image means no container
+        image: ${{ inputs.postgres && 'postgres:17' || '' }}
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PUSHED: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: ${{ inputs.project }}
+      - name: Checkout Rhea
+        if: inputs.project != 'Rhea'
+        uses: actions/checkout@v5
+        with:
+          repository: DRE2N/Rhea
+          path: Rhea
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: Rhea/compiler/package-lock.json
+      - name: Install the Rhea compiler and Chromium
+        working-directory: Rhea/compiler
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and test
+        working-directory: ${{ inputs.project }}
+        env:
+          TEST_DATABASE_URL: ${{ inputs.postgres && 'jdbc:postgresql://localhost:5432/test?user=test&password=test' || '' }}
+          TYCHE_TEST_DATABASE_URL: ${{ inputs.postgres && 'jdbc:postgresql://localhost:5432/test?user=test&password=test' || '' }}
+        run: |
+          chmod +x ./gradlew
+          # The restored Gradle cache can hold outdated Erethon snapshots for up to 24 hours
+          ./gradlew build --refresh-dependencies --continue
+      - name: Keep the test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: ${{ inputs.project }}/**/build/reports/tests
+          if-no-files-found: ignore
+      - name: Publish the snapshot
+        if: inputs.publish && env.PUSHED == 'true'
+        working-directory: ${{ inputs.project }}
+        env:
+          ORG_GRADLE_PROJECT_erethonUsername: ${{ secrets.ERETHON_MAVEN_USERNAME }}
+          ORG_GRADLE_PROJECT_erethonPassword: ${{ secrets.ERETHON_MAVEN_PASSWORD }}
+        run: |
+          if [ -z "$ORG_GRADLE_PROJECT_erethonUsername" ]; then
+            echo "::warning::Not published: the secrets ERETHON_MAVEN_USERNAME and ERETHON_MAVEN_PASSWORD are missing."
+            exit 0
+          fi
+          ./gradlew publishAllPublicationsToErethonRepository
+      - name: Update the development build
+        if: inputs.release && env.PUSHED == 'true'
+        uses: marvinpinto/action-automatic-releases@latest
+        with:
+          repo_token: ${{ github.token }}
+          automatic_release_tag: latest
+          prerelease: true
+          title: Development Build
+          files: |
+            ${{ inputs.project }}/LICENSE
+            ${{ inputs.project }}/build/libs/*.jar

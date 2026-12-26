@@ -1,0 +1,17 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    uses: ./.github/workflows/erethon-plugin.yml
+    with:
+      project: Rhea
+      publish: true
+    secrets:
+      ERETHON_MAVEN_USERNAME: ${{ secrets.ERETHON_MAVEN_USERNAME }}
+      ERETHON_MAVEN_PASSWORD: ${{ secrets.ERETHON_MAVEN_PASSWORD }}
