@@ -20,6 +20,14 @@ on:
         description: 'Update the "latest" development build on GitHub after a push. The caller has to allow writing contents.'
         default: false
         type: boolean
+      arguments:
+        description: More arguments for the build, such as tasks to leave out
+        default: ''
+        type: string
+      worldpainter:
+        description: Version of WorldPainter to compile against. It has no Maven artifacts.
+        default: ''
+        type: string
     secrets:
       ERETHON_MAVEN_USERNAME:
         required: false
@@ -74,6 +82,16 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.2'
+      - name: Unpack WorldPainter
+        if: inputs.worldpainter != ''
+        env:
+          VERSION: ${{ inputs.worldpainter }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/worldpainter.deb" "https://www.worldpainter.net/files/worldpainter_$VERSION.deb"
+          sudo dpkg -x "$RUNNER_TEMP/worldpainter.deb" /
       - uses: gradle/actions/setup-gradle@v4
       - name: Build and test
         working-directory: ${{ inputs.project }}
@@ -83,7 +101,7 @@ jobs:
         run: |
           chmod +x ./gradlew
           # The restored Gradle cache can hold outdated Erethon snapshots for up to 24 hours
-          ./gradlew build --refresh-dependencies --continue
+          ./gradlew build --refresh-dependencies --continue ${{ inputs.arguments }}
       - name: Keep the test reports
         if: failure()
         uses: actions/upload-artifact@v4
