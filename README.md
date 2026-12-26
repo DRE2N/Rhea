@@ -114,6 +114,8 @@ Bedrock Edition cannot draw the painted pages. Players who join through Geyser a
 
 `theme/paint.py` paints the backdrops, panels, and buttons that the Erethon menus share. It needs Python with Pillow and NumPy. Run `python paint.py` from `theme` to repaint every menu, or name the ones you want, such as `python paint.py aergia hecate`. The images go straight into each plugin's `src/main/rhea/assets` folder.
 
+`theme/shapes.py` is an addon with strokes that are not straight: round washes, bowed and tapered strokes, dabs, arrows, torn edges and swatches to cut out pictures. The menus use straight strokes because a dialog has to cover the Minecraft window behind it. Use the shapes where nothing has to be covered, for example inside a page or on a website. `python shapes.py <folder>` paints an example of each into a folder; for your own sizes and colors, import its functions. The website paints its large tiles, skills, picture edges, lines and torn section edges with it; its rows, buttons and smaller panels are the straight strokes from `paint.py`.
+
 `theme/panel_glyphs.py` paints the same ink panel as font tiles for text displays in the world, such as the Factions building holograms. It writes the tiles, icons and font definitions into the plugin's `src/main/pack` folder; its docstring lists the code points.
 
 ## Show a Rhea UI
