@@ -58,6 +58,8 @@ Put these inside a `#rhea-page`:
 | `data-rhea-selected="guide"` | Add `selected` when this key is active.          |
 | `data-rhea-meter="stock"` | Area for a live horizontal meter. Add `data-rhea-direction="vertical"` for a vertical one. |
 | `data-rhea-bars="history"` | Area for two live bar series. Set `data-rhea-points="14"` for the number of pairs. |
+| `data-rhea-group` | Texts that belong together, such as a setting and its options. Only used for Bedrock players. |
+| `data-rhea-alt="search"` | Name of a button that is only a picture, from `rhea.json`. Only used for Bedrock players. |
 
 - Use CSS to position text. Fonts used for live text need a local TTF `@font-face`. Rhea takes the font, size, and line height from the page. IDs must be unique. Targets must fit on the canvas and not overlap, except a slot inside its action.
 
@@ -78,6 +80,16 @@ Put these inside a `#rhea-page`:
 - Meters are nine pixels tall; vertical meters are six pixels wide. Bar charts need at least eight pixels per pair and a height divisible by nine. Put ordinary text slots beside them for labels and values.
 
 - Pages get separate bitmap fonts. The compiler caches each page beside the output directory; changing one page's HTML or Markdown does not rebuild other pages.
+
+## Bedrock players
+
+Bedrock Edition cannot draw the painted pages. Players who join through Geyser and Floodgate get the same page as a native form instead: the text in the order of the HTML, then a button for every bound action. Plugins need no extra code.
+
+- A button is named after the text inside its action. Give picture buttons a `data-rhea-alt`.
+- Put `data-rhea-group` on a row so its label ends up on the buttons ("Hints: On") or in front of the value ("Level: 12").
+- Actions inside `<nav>` or `<aside>` come last.
+- Hover text gets its own page, and links inside live text become buttons.
+- A click closes the form. Show the page again if it should stay open.
 
 ## Erethon theme
 

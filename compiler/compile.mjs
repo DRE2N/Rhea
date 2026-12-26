@@ -148,6 +148,11 @@ try {
         if (!(key in (definition.labels || {}))) throw new Error(`Missing label: ${key}`);
         node.textContent = definition.labels[key];
       });
+      document.querySelectorAll('[data-rhea-alt]').forEach(node => {
+        const key = node.getAttribute('data-rhea-alt');
+        if (!(key in (definition.labels || {}))) throw new Error(`Missing label: ${key}`);
+        node.setAttribute('data-rhea-alt', definition.labels[key]);
+      });
       canvas.querySelectorAll('[data-rhea-selected], [data-chapter]').forEach(node => {
         const keys = (node.getAttribute('data-rhea-selected') ?? node.getAttribute('data-chapter')).trim().split(/\s+/);
         node.classList.toggle('selected', keys.some(key => selected.includes(key)));
@@ -246,8 +251,26 @@ try {
           lineHeight: Math.round(Number.isFinite(lineHeight) ? lineHeight : size * 1.2)};
       };
 
+      // The page as plain text and buttons in reading order, for players whose game cannot draw it.
+      const groups = [...document.querySelectorAll('[data-rhea-group]')];
+      const outline = [];
+      for (const node of canvas.querySelectorAll('[data-rhea-action], [data-rhea-slot], [data-label], [data-rhea-meter], [data-rhea-bars]')) {
+        if (!node.getClientRects().length) continue;
+        const group = groups.indexOf(node.closest('[data-rhea-group]'));
+        const add = (type, id, text) => outline.push({type, id, text,
+          action: node.closest('[data-rhea-action]')?.getAttribute('data-rhea-action'),
+          group: group < 0 ? undefined : group, nav: node.closest('nav, aside') ? true : undefined});
+        if (node.hasAttribute('data-rhea-action'))
+          add('action', node.getAttribute('data-rhea-action'), node.getAttribute('data-rhea-alt') || undefined);
+        if (node.hasAttribute('data-rhea-slot')) add('slot', node.getAttribute('data-rhea-slot'));
+        else if (node.hasAttribute('data-label')) add('label', undefined, node.textContent.trim());
+        if (node.hasAttribute('data-rhea-meter') || node.hasAttribute('data-rhea-bars'))
+          add('visual', node.getAttribute('data-rhea-meter') || node.getAttribute('data-rhea-bars'));
+      }
+
       return {
         canvas: rect(canvas),
+        outline,
         actions: [...document.querySelectorAll('[data-rhea-action]')].filter(node => node.getClientRects().length).map(node => ({
           id: node.getAttribute('data-rhea-action'), ...rect(node)
         })),
@@ -359,7 +382,7 @@ try {
     fs.writeFileSync(path.join(templateDir, `${id}.json`), JSON.stringify({
       id, namespace, font: `${namespace}:${fontId}_${id}`, width, height, rows, slots: geometry.slots,
       visuals: geometry.visuals,
-      actions: geometry.actions.map(a => a.id)
+      actions: geometry.actions.map(a => a.id), outline: geometry.outline
     }));
     pageProviders.set(id, providers);
     freshPages.set(id, {key: cacheKey, slotKeys: pageSlotKeys, shifts: pageShifts, textures: pageTextures});

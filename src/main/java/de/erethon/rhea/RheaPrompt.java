@@ -91,6 +91,11 @@ public final class RheaPrompt {
 
     private void show(Player player, Labels labels, Component title, List<Component> body, List<Choice> choices,
                       Consumer<Player> reopen, int bodyPage, int first) {
+        if (RheaForm.wantedBy(player)) {
+            form(player, labels, title, body, choices, reopen != null ? reopen
+                    : clicked -> show(clicked, labels, title, body, choices, null, 0, 0));
+            return;
+        }
         int count = shown(choices.size(), first);
         RheaTemplate template = templates.get(count == 0 ? "prompt-message" : "prompt-" + count);
         boolean paged = choices.size() > MAX_CHOICES;
@@ -120,6 +125,10 @@ public final class RheaPrompt {
 
     private void confirm(Player player, Labels labels, Component title, List<Component> body, Choice yes, Choice no,
                          int bodyPage) {
+        if (RheaForm.wantedBy(player)) {
+            form(player, labels, title, body, List.of(yes, no), clicked -> confirm(clicked, labels, title, body, yes, no, 0));
+            return;
+        }
         Rhea.DialogBuilder page = page(templates.get("prompt-confirm"), labels, title, body, bodyPage,
                 (clicked, target) -> confirm(clicked, labels, title, body, yes, no, target));
         bind(page, "answer:yes", "yes", yes);
@@ -127,12 +136,24 @@ public final class RheaPrompt {
         page.show(player);
     }
 
+    // A form scrolls, so it needs neither pages for the text nor a limit for the choices.
+    private void form(Player player, Labels labels, Component title, List<Component> body, List<Choice> choices,
+                      Consumer<Player> reopen) {
+        rhea.enter(player, route(title), reopen);
+        rhea.sendForm(player, RheaForm.prompt(labels.window(), labels.close(), title, body,
+                choices.stream().map(choice -> new RheaForm.Button(choice.label(), choice.tooltip(),
+                        choice.action() == null ? null : choice::run, null)).toList(),
+                rhea::back, RheaForm.german(player)));
+    }
+
     /** Shows text above native input fields. The window closes before {@code onSubmit} runs. */
     public void input(Player player, Labels labels, Component title, List<Component> body, List<DialogInput> inputs,
                       Component submit, BiConsumer<Player, DialogResponseView> onSubmit) {
         RheaTemplate template = templates.get("prompt-input");
         // Turning a page would clear the fields, so the text is cut to one page.
-        page(template, labels, title, body, 0, null).inputs(inputs).submit(submit, onSubmit).show(player);
+        Rhea.DialogBuilder page = page(template, labels, title, body, 0, null);
+        if (RheaForm.wantedBy(player)) page.lines("body", body.stream().map(part -> new Rhea.SlotLine(part, 0)).toList());
+        page.inputs(inputs).submit(submit, onSubmit).show(player);
     }
 
     private Rhea.DialogBuilder page(RheaTemplate template, Labels labels, Component title, List<Component> body,

@@ -6,6 +6,7 @@ import com.google.gson.JsonParseException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -18,20 +19,40 @@ import org.bukkit.plugin.java.JavaPlugin;
  * @param rows bitmap rows
  * @param slots live-text regions
  * @param actions authored action IDs
+ * @param outline texts, buttons and visuals in reading order, or null for pages from an older compiler
  * @param resourceBase location of generated font files in the plugin JAR
  */
 public record RheaTemplate(String id, String namespace, String font, int width, int height,
                            List<List<Segment>> rows, List<Slot> slots, List<String> actions,
-                           List<Visual> visuals, String resourceBase) {
+                           List<Visual> visuals, List<Item> outline, String resourceBase) {
     private static final Gson GSON = new Gson();
 
     public RheaTemplate(String id, String namespace, String font, int width, int height,
                         List<List<Segment>> rows, List<Slot> slots, List<String> actions) {
-        this(id, namespace, font, width, height, rows, slots, actions, List.of(), null);
+        this(id, namespace, font, width, height, rows, slots, actions, List.of(), null, null);
     }
 
     /** Runtime-filled shape measured in the authored page. */
     public record Visual(String id, String kind, int points, int x, int y, int width, int height) { }
+
+    /** One entry of the page as plain text and buttons.
+     * @param type action, slot, label or visual
+     * @param id action, slot or visual ID, null for labels
+     * @param text text of a label, or the name of an action that is only a picture
+     * @param action containing action ID, or null
+     * @param group number of the containing {@code data-rhea-group}, or null
+     * @param nav whether it is part of the navigation
+     */
+    public record Item(String type, String id, String text, String action, Integer group, boolean nav) { }
+
+    /** The outline, or slots and actions in authored order if the page has none. */
+    List<Item> items() {
+        if (outline != null) return outline;
+        List<Item> items = new ArrayList<>();
+        for (String action : actions) items.add(new Item("action", action, null, action, null, false));
+        for (Slot slot : slots) items.add(new Item("slot", slot.id, null, slot.action, null, false));
+        return items;
+    }
 
     /** One bitmap glyph and its optional action ID.
      * @param glyph bitmap character
@@ -74,7 +95,7 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
         if (path == null || !path.endsWith(".json")) throw new IllegalArgumentException("Expected a template JSON path");
         RheaTemplate page = read(plugin.getResource(path));
         return new RheaTemplate(page.id, page.namespace, page.font, page.width, page.height,
-                page.rows, page.slots, page.actions, page.visuals, path.substring(0, path.lastIndexOf('/') + 1));
+                page.rows, page.slots, page.actions, page.visuals, page.outline, path.substring(0, path.lastIndexOf('/') + 1));
     }
 
     /** Reads a descriptor bundled in the plugin JAR.

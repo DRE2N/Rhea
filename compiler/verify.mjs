@@ -55,6 +55,11 @@ for (const id of pages) {
     }
   }
 
+  for (const [type, ids] of [['action', page.actions], ['slot', page.slots.map(s => s.id)]]) {
+    const outlined = new Set(page.outline.filter(item => item.type === type).map(item => item.id));
+    for (const target of ids) if (!outlined.has(target)) throw new Error(`${id}: ${type} ${target} is missing in the outline`);
+  }
+
   const clickable = new Set(page.rows.flat().map(item => item.action));
   for (const action of page.actions) {
     if (!clickable.has(action)) throw new Error(`${id}: action ${action} has no clickable glyph row`);

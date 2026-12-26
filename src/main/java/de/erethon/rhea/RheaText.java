@@ -102,6 +102,7 @@ public final class RheaText {
             if (current.width > 0 && current.width + spaceWidth + wordWidth > maxWidth) {
                 lines.add(current.result());
                 current = new Line();
+                current.wrapped = true;
             } else if (current.width > 0) {
                 for (Token space : spaces) current.add(space, space.value(), width(space.value(), space.bold()));
             }
@@ -151,7 +152,8 @@ public final class RheaText {
         if (remainingWidth < 1) throw new IllegalArgumentException("Slot " + slot.id() + " is too narrow for an ellipsis");
         Rhea.SlotLine last = wrap(lines.get(maxLines - 1).content(), remainingWidth).getFirst();
         List<Rhea.SlotLine> fitted = new ArrayList<>(lines.subList(0, maxLines - 1));
-        fitted.add(new Rhea.SlotLine(last.content().append(Component.text("…")), last.width() + ellipsisWidth));
+        fitted.add(new Rhea.SlotLine(last.content().append(Component.text("…")), last.width() + ellipsisWidth,
+                lines.get(maxLines - 1).wrapped()));
         return fitted;
     }
 
@@ -192,12 +194,13 @@ public final class RheaText {
     private static final class Line {
         private Component content = Component.empty();
         private double width;
+        private boolean wrapped;
 
         void add(Token token, String value, double advance) {
             content = content.append(token.fragment(value));
             width += advance;
         }
 
-        Rhea.SlotLine result() { return new Rhea.SlotLine(content, width); }
+        Rhea.SlotLine result() { return new Rhea.SlotLine(content, width, wrapped); }
     }
 }
