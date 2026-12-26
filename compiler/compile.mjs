@@ -36,6 +36,9 @@ const renderScale = dialogScale === 2 / 3 ? 6 : manifest.renderScale ?? 4;
 const bodyFontSize = manifest.bodyFontSize ?? 16;
 const bodyFontOversample = manifest.bodyFontOversample ?? 4;
 const packVersion = manifest.packVersion ?? [97, 1];
+const tooltipSize = manifest.tooltip?.size ?? 9;
+const iconColumns = 8;
+const iconPixels = 96;
 
 // The atlas has a 256px glyph limit. Keep a little room and convert that
 // limit back into dialog pixels before slicing the screenshot.
@@ -74,6 +77,9 @@ const pageProviders = new Map();
 const pageIds = new Set();
 const fontShifts = new Set();
 const slotFonts = new Map();
+// Fonts for meters and icons, one per size and position inside a glyph row.
+const fillFonts = new Set();
+const iconFonts = new Set();
 const cacheRoot = `${output}-cache`;
 const freshPages = new Map();
 
@@ -91,6 +97,7 @@ try {
     else route.abort();
   });
   const page = await context.newPage();
+  const icons = await renderIcons(context);
 
   for (const definition of manifest.pages) {
     // Each page gets its own font so large projects can reuse the glyph range.
@@ -128,6 +135,8 @@ try {
         fs.cpSync(path.join(cached, 'textures'), artworkDir, {recursive: true});
         for (const entry of meta.slotFonts) slotFonts.set(entry.key, {source: entry.source, size: entry.size});
         for (const shift of meta.fontShifts) fontShifts.add(shift);
+        for (const name of meta.fillFonts) fillFonts.add(name);
+        for (const name of meta.iconFonts) iconFonts.add(name);
         console.log(`Reused ${id}`);
         continue;
       }
@@ -282,11 +291,32 @@ try {
           id: node.getAttribute('data-rhea-meter') || node.getAttribute('data-rhea-bars'),
           kind: node.hasAttribute('data-rhea-bars') ? 'bars' : (node.getAttribute('data-rhea-direction') || 'horizontal'),
           points: Number(node.getAttribute('data-rhea-points') || 14), ...rect(node)
+        })),
+        icons: [...document.querySelectorAll('[data-rhea-icon]')].filter(node => node.getClientRects().length).map(node => ({
+          id: node.getAttribute('data-rhea-icon'), ...rect(node)
         }))
       };
     });
     validateGeometry(id, geometry, pageWidth, pageHeight);
     if (dialogScale < 1) compactGeometry(id, geometry);
+
+    // Meters and icons get a font that draws them at their exact position.
+    const pageFillFonts = new Set(), pageIconFonts = new Set();
+    for (const visual of geometry.visuals) if (visual.kind === 'horizontal') {
+      const {row, offset} = glyphRow(visual.y, visual.height);
+      visual.row = row;
+      visual.font = placedFont('fill', visual.height, offset);
+      pageFillFonts.add(visual.font);
+    }
+    for (const icon of geometry.icons) {
+      const {row, offset} = glyphRow(icon.y, icon.height);
+      icon.row = row;
+      icon.font = placedFont('icons', icon.height, offset);
+      pageIconFonts.add(icon.font);
+    }
+    if (geometry.icons.length && !icons.size) throw new Error(`${id}: data-rhea-icon needs an "icons" folder in rhea.json`);
+    pageFillFonts.forEach(name => fillFonts.add(name));
+    pageIconFonts.forEach(name => iconFonts.add(name));
 
     // Register the exact CSS font used by each live slot.
     for (const slot of geometry.slots) {
@@ -381,11 +411,13 @@ try {
 
     fs.writeFileSync(path.join(templateDir, `${id}.json`), JSON.stringify({
       id, namespace, font: `${namespace}:${fontId}_${id}`, width, height, rows, slots: geometry.slots,
-      visuals: geometry.visuals,
+      visuals: geometry.visuals, icons: geometry.icons, glyphs: Object.fromEntries(icons),
+      tooltip: manifest.tooltip ? {size: tooltipSize, oversample: bodyFontOversample} : undefined,
       actions: geometry.actions.map(a => a.id), outline: geometry.outline
     }));
     pageProviders.set(id, providers);
-    freshPages.set(id, {key: cacheKey, slotKeys: pageSlotKeys, shifts: pageShifts, textures: pageTextures});
+    freshPages.set(id, {key: cacheKey, slotKeys: pageSlotKeys, shifts: pageShifts, textures: pageTextures,
+      fillFonts: pageFillFonts, iconFonts: pageIconFonts});
     console.log(`Compiled ${id}: ${rows.length} rows, ${geometry.actions.length} actions`);
   }
 
@@ -399,8 +431,8 @@ try {
     '\uF00F': 32, '\uF010': 64, '\uF011': 128, '\uF012': 256,
     '\uF013': 512, '\uF014': -0.5, '\uF015': 0.5,
     '\uF016': -0.25, '\uF017': 0.25};
-  // Reusable white shapes are tinted by the runtime. Their fixed codepoints
-  // live above the ordinary page glyphs, so page edits cannot move them.
+  // Reusable white shapes for vertical meters and bars are tinted by the runtime. Their fixed
+  // codepoints live above the ordinary page glyphs, so page edits cannot move them.
   const shapeProviders = [];
   const shape = (codepoint, logicalWidth, filledHeight, bottom = rowHeight) => {
     const png = new PNG({width: logicalWidth * renderScale, height: rowHeight * renderScale});
@@ -415,13 +447,6 @@ try {
     shapeProviders.push({type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7, height: rowHeight,
       chars: [String.fromCodePoint(codepoint)]});
   };
-  [1, 2, 4, 8, 16, 32].forEach((size, index) => {
-    if (dialogScale === 1) shape(0xF800 + index, size, 9);
-    else {
-      shape(0xF800 + index, size, 4.5, 4.5);
-      shape(0xF806 + index, size, 4.5);
-    }
-  });
   for (let filled = 1; filled <= 9; filled++) {
     shape(0xF80F + filled, 6, filled);
     shape(0xF81F + filled, 4, filled);
@@ -441,8 +466,13 @@ try {
     fs.mkdirSync(path.join(cached, 'textures'));
     for (const name of meta.textures) fs.copyFileSync(path.join(artworkDir, name), path.join(cached, 'textures', name));
     fs.writeFileSync(path.join(cached, 'meta.json'), JSON.stringify({key: meta.key,
-      slotFonts: [...meta.slotKeys].map(key => ({key, ...slotFonts.get(key)})), fontShifts: [...meta.shifts]}));
+      slotFonts: [...meta.slotKeys].map(key => ({key, ...slotFonts.get(key)})), fontShifts: [...meta.shifts],
+      fillFonts: [...meta.fillFonts], iconFonts: [...meta.iconFonts]}));
   }
+
+  if (manifest.tooltip) writeTooltip(icons);
+  for (const name of fillFonts) writeFillFont(name);
+  for (const name of iconFonts) writeIconFont(name, icons);
 
   // Legacy body font and fonts discovered from live slots
   if (manifest.bodyFont) {
@@ -486,11 +516,120 @@ try {
   await browser.close();
 }
 
+// The glyph row a shape ends in, because later rows paint over earlier ones, and its top inside that row.
+function glyphRow(y, height) {
+  const row = Math.floor((y + height - 1) / rowHeight);
+  return {row, offset: y - row * rowHeight};
+}
+
+function placedFont(kind, size, offset) {
+  return `${kind}_${size}_${offset < 0 ? 'm' : 'p'}${Math.abs(offset)}`;
+}
+
+function placement(name) {
+  const [, size, sign, offset] = name.match(/_(\d+)_([pm])(\d+)$/);
+  return {size: Number(size), offset: Number(offset) * (sign === 'm' ? -1 : 1)};
+}
+
+function writeFont(name, providers) {
+  fs.writeFileSync(path.join(fontDir, `${name}.json`), JSON.stringify({providers}));
+}
+
+// White bars of 1, 2, 4 ... 32 pixels. Their image also covers the row above, so a bar can cross two rows.
+function writeFillFont(name) {
+  const {size, offset} = placement(name);
+  writeFont(name, [1, 2, 4, 8, 16, 32].map((width, index) => {
+    const png = new PNG({width, height: 2 * rowHeight});
+    png.data.fill(255, (rowHeight + offset) * width * 4, (rowHeight + offset + size) * width * 4);
+    const filename = `${name}_${width}.png`;
+    fs.writeFileSync(path.join(textureDir, filename), PNG.sync.write(png));
+    return {type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7 + rowHeight, height: 2 * rowHeight,
+      chars: [String.fromCodePoint(0xF800 + index)]};
+  }));
+}
+
+// All icons share one sheet. Cells are twice as tall as the icon, which leaves room for its position.
+async function renderIcons(context) {
+  const glyphs = new Map();
+  if (!manifest.icons) return glyphs;
+  const folder = path.resolve(source, manifest.icons);
+  if (!folder.startsWith(source + path.sep)) throw new Error('The icons folder must be inside the source folder');
+  const files = fs.readdirSync(folder).filter(file => /\.(svg|png)$/i.test(file)).sort();
+  if (!files.length) throw new Error('The icons folder has no SVG or PNG files');
+  const sheet = new PNG({width: iconColumns * iconPixels, height: Math.ceil(files.length / iconColumns) * iconPixels * 2});
+  const page = await context.newPage();
+  await page.setViewportSize({width: 100, height: 100});
+  await page.goto(pathToFileURL(path.resolve(source, manifest.pages[0].html || manifest.html || 'index.html')).href);
+  for (const [index, file] of files.entries()) {
+    const name = file.replace(/\.\w+$/, '');
+    if (!/^[a-z0-9_]+$/.test(name) || glyphs.has(name)) throw new Error(`Invalid or duplicate icon name: ${file}`);
+    const size = iconPixels / (renderScale * dialogScale);
+    await page.evaluate(async ({url, size}) => {
+      const image = new Image();
+      image.src = url;
+      image.style.cssText = `position:fixed;left:0;top:0;width:${size}px;height:${size}px;object-fit:contain`;
+      document.body.replaceChildren(image);
+      document.documentElement.style.background = document.body.style.background = 'transparent';
+      await image.decode();
+    }, {url: pathToFileURL(path.join(folder, file)).href, size});
+    const icon = PNG.sync.read(await page.screenshot({omitBackground: true, clip: {x: 0, y: 0, width: size, height: size}}));
+    if (icon.width !== iconPixels || icon.height !== iconPixels) throw new Error(`${file}: unexpected size ${icon.width}x${icon.height}`);
+    const left = index % iconColumns * iconPixels, top = Math.floor(index / iconColumns) * iconPixels * 2;
+    PNG.bitblt(icon, sheet, 0, 0, iconPixels, iconPixels, left, top);
+    // Minecraft trims empty columns, so an invisible pixel keeps every icon equally wide.
+    const guard = (top * sheet.width + left + iconPixels - 1) * 4 + 3;
+    if (sheet.data[guard] === 0) sheet.data[guard] = 1;
+    glyphs.set(name, String.fromCodePoint(0xE000 + index));
+  }
+  await page.close();
+  fs.writeFileSync(path.join(textureDir, 'icons.png'), PNG.sync.write(sheet, {deflateLevel: 9}));
+  return glyphs;
+}
+
+function writeIconFont(name, icons, ascent = 7 - placement(name).offset) {
+  const {size} = placement(name);
+  const chars = [...icons.values()];
+  const rows = [];
+  for (let i = 0; i < chars.length; i += iconColumns) rows.push(chars.slice(i, i + iconColumns).join('').padEnd(iconColumns, '\0'));
+  writeFont(name, [{type: 'bitmap', file: `${namespace}:font/icons.png`, ascent, height: size * 2, chars: rows}]);
+}
+
+// Hover cards are item tooltips with their own frame: "plain" for text and "card" with a title band.
+function writeTooltip(icons) {
+  const asset = (key, extension) => {
+    const file = path.resolve(source, manifest.tooltip[key] || '');
+    if (!file.startsWith(source + path.sep) || !file.toLowerCase().endsWith(extension) || !fs.existsSync(file))
+      throw new Error(`tooltip.${key} must be a ${extension} file inside the source folder`);
+    return file;
+  };
+  const runtimeDir = path.join(templateDir, 'fonts');
+  fs.mkdirSync(runtimeDir, {recursive: true});
+  for (const key of ['title', 'body']) {
+    fs.copyFileSync(asset(key, '.ttf'), path.join(fontDir, `tip_${key}.ttf`));
+    fs.copyFileSync(asset(key, '.ttf'), path.join(runtimeDir, `tip_${key}.ttf`));
+    writeFont(`tip_${key}`, [{type: 'ttf', file: `${namespace}:tip_${key}.ttf`, shift: [0, 0], size: tooltipSize, oversample: bodyFontOversample}]);
+  }
+  const sprites = path.join(pack, 'assets', namespace, 'textures/gui/sprites/tooltip');
+  fs.mkdirSync(sprites, {recursive: true});
+  const empty = PNG.sync.write(new PNG({width: 100, height: 100}));
+  for (const [key, border] of [['plain', 16], ['card', {left: 16, top: 24, right: 16, bottom: 16}]]) {
+    const image = PNG.sync.read(fs.readFileSync(asset(key, '.png')));
+    if (image.width !== image.height || image.width % 100 !== 0) throw new Error(`tooltip.${key} must be a square of 100 pixels or a multiple`);
+    fs.copyFileSync(asset(key, '.png'), path.join(sprites, `rhea_${key}_background.png`));
+    fs.writeFileSync(path.join(sprites, `rhea_${key}_frame.png`), empty);
+    for (const [part, edge] of [['background', border], ['frame', 1]])
+      fs.writeFileSync(path.join(sprites, `rhea_${key}_${part}.png.mcmeta`), JSON.stringify({gui: {scaling:
+        {type: 'nine_slice', width: 100, height: 100, border: edge, stretch_inner: true}}}));
+  }
+  writeFillFont('tip_fill_4_p3');
+  if (icons.size) writeIconFont('tip_icons_11_m2', icons);
+}
+
 function pageKey(definition, htmlPath, markdownPath) {
   const digest = createHash('sha256');
   digest.update(fs.readFileSync(fileURLToPath(import.meta.url)));
   digest.update(JSON.stringify({definition, namespace, fontId, width, height, dialogScale, renderScale,
-    bodyFontSize, bodyFontOversample, packVersion}));
+    bodyFontSize, bodyFontOversample, packVersion, icons: manifest.icons, tooltip: manifest.tooltip}));
   const visit = dir => fs.readdirSync(dir, {withFileTypes: true}).flatMap(entry => {
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) return visit(file);
@@ -521,6 +660,11 @@ function selectedKeys(definition) {
 function compactGeometry(id, geometry) {
   const edge = x => Math.round(x * dialogScale);
   const row = y => Math.round(y * dialogScale / rowHeight) * rowHeight;
+  for (const icon of geometry.icons) {
+    icon.x = edge(icon.x);
+    icon.y = edge(icon.y);
+    icon.width = icon.height = edge(icon.height);
+  }
   for (const box of [...geometry.slots, ...geometry.actions, ...geometry.visuals]) {
     box.width = edge(box.x + box.width) - edge(box.x);
     box.x = edge(box.x);
@@ -542,8 +686,9 @@ function compactGeometry(id, geometry) {
   }
   for (const visual of geometry.visuals) {
     if (visual.kind === 'horizontal') {
-      visual.y = Math.floor(visual.y * dialogScale);
-      visual.height = Math.floor(9 * dialogScale);
+      const bottom = edge(visual.y + visual.height);
+      visual.y = edge(visual.y);
+      visual.height = Math.max(1, bottom - visual.y);
     } else {
       const bottom = Math.floor((visual.y + visual.height) * dialogScale / rowHeight) * rowHeight;
       visual.y = row(visual.y);
@@ -581,7 +726,7 @@ function shiftedFont(name, shift) {
 // Reject geometry that cannot map cleanly to the dialog's glyph rows.
 function validateGeometry(id, geometry, width, height) {
   if (geometry.canvas.width !== width || geometry.canvas.height !== height) throw new Error(`${id}: canvas mismatch`);
-  const entries = [...geometry.actions, ...geometry.slots, ...geometry.visuals];
+  const entries = [...geometry.actions, ...geometry.slots, ...geometry.visuals, ...geometry.icons];
   const ids = new Set();
   for (const item of entries) {
     if (geometry.slots.includes(item) && !['left', 'center', 'right'].includes(item.align))
@@ -597,19 +742,22 @@ function validateGeometry(id, geometry, width, height) {
     if (item.x < 0 || item.y < 0 || item.x + item.width > width || item.y + item.height > height)
       throw new Error(`${id}: target ${item.id} is clipped`);
     if (geometry.visuals.includes(item)) {
-      const valid = item.kind === 'horizontal' ? item.height === 9 :
+      const valid = item.kind === 'horizontal' ? item.height <= rowHeight :
         item.kind === 'vertical' ? item.width === 6 && item.height % 9 === 0 :
         item.kind === 'bars' && Number.isInteger(item.points) && item.points >= 1 &&
           item.points <= 30 && Math.floor(item.width / item.points) >= 8 && item.height % 9 === 0;
-      if (!valid || item.y % 9 !== 0) throw new Error(`${id}: visual ${item.id} has unsupported dimensions ${JSON.stringify(item)}`);
+      if (!valid || (item.kind !== 'horizontal' && item.y % 9 !== 0)) throw new Error(`${id}: visual ${item.id} has unsupported dimensions ${JSON.stringify(item)}`);
     }
   }
+  for (const icon of geometry.icons)
+    if (icon.width !== icon.height || icon.width * dialogScale < 6 || icon.width * dialogScale > 48)
+      throw new Error(`${id}: icon ${icon.id} must be a square of 6 to 48 dialog pixels`);
   for (let i = 0; i < entries.length; i++) for (let j = i + 1; j < entries.length; j++) {
     const a = entries[i], b = entries[j];
     if (a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y) {
       const action = geometry.actions.includes(a) ? a : geometry.actions.includes(b) ? b : null;
       const slot = action === a ? b : a;
-      if (action && geometry.slots.includes(slot) && slot.x >= action.x && slot.y >= action.y &&
+      if (action && !geometry.actions.includes(slot) && slot.x >= action.x && slot.y >= action.y &&
           slot.x + slot.width <= action.x + action.width &&
           slot.y + slot.height <= action.y + action.height) {
         slot.action = action.id;

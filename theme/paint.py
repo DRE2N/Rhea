@@ -102,6 +102,27 @@ def back(width=26, height=20, seed=90, scale=6):
     return Image.fromarray((np.clip(np.dstack([rgb, cover]), 0, 1) * 255 + .5).astype(np.uint8), 'RGBA')
 
 
+def tip(band, seed, scale=4):
+    """Plate behind hover cards, 100 GUI pixels wide. The compiler cuts it into nine parts; band adds a title stroke."""
+    size = 100 * scale
+    rng = np.random.default_rng(seed)
+    grain = noise(rng, size, size, 3, size * .6)[..., None] - .5
+    rgb, cover = np.array(INK, np.float32) * (1 + grain * .12), np.zeros((size, size), np.float32)
+    edge = 7 * scale
+    cover[edge:-edge, edge:-edge] = 1
+    if band:
+        top, height = 8 * scale, 15 * scale
+        mask = stroke(rng, size - 2 * edge, height, 2.6, .2, (.01, .03), .06)[..., None]
+        part = (slice(top, top + height), slice(edge, size - edge))
+        rgb[part] = rgb[part] * (1 - mask) + np.array(SLATE, np.float32) / 255 * (1 + grain[part] * .12) * mask
+    # A thin gold line, one pixel inside the plate.
+    for offset in range(8 * scale, 8 * scale + scale // 2 + 1):
+        for line in ((offset, slice(offset, size - offset)), (size - 1 - offset, slice(offset, size - offset)),
+                     (slice(offset, size - offset), offset), (slice(offset, size - offset), size - 1 - offset)):
+            rgb[line] = np.array((150, 122, 68), np.float32) / 255
+    return Image.fromarray((np.clip(np.dstack([rgb, cover]), 0, 1) * 255 + .5).astype(np.uint8), 'RGBA')
+
+
 TOWN, CASTLE, HARBOUR = (.065, .28, .72, .597), (.21, .25, .93, .676), (.10, .22, .66, .687)
 RED_SET = dict(color=RED, under=RED_UNDER)
 GREEN_SET = dict(color=GREEN, under=GREEN_UNDER)
@@ -127,6 +148,14 @@ MENUS = {
     }),
     'factions': ('Factions/src/main/rhea/assets', {
         'backdrop': lambda: backdrop(700, 360, 'erethon-arvisburg.webp', (.0, .285, .80, .583), 100, 12, (.45, .62)),
+        'tip-plain': lambda: tip(False, 70),
+        'tip-card': lambda: tip(True, 71),
+        'tier': lambda: swash(131, 70, **SLATE_SET, seed=72, ends=(4, 9)),
+        'todo': lambda: swash(440, 39, **SLATE_SET, seed=73, ends=(5, 22)),
+        'hint': lambda: swash(545, 34, **SLATE_SET, seed=74, ends=(6, 28)),
+        'entry': lambda: swash(262, 36, **SLATE_SET, seed=75),
+        'filter-on': lambda: swash(86, 25, **RED_SET, seed=76, ends=(3, 7)),
+        'filter': lambda: swash(86, 25, **STEEL_SET, seed=77, ends=(3, 7)),
         'tab-on': lambda: swash(131, 31, **RED_SET, seed=41),
         'tab': lambda: swash(131, 31, **TAB_SET, seed=42),
         'card-1': lambda: swash(220, 78, **SLATE_SET, seed=43, ends=(6, 18)),

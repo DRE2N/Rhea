@@ -8,6 +8,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /** A page descriptor produced by the Rhea compiler.
@@ -20,20 +21,39 @@ import org.bukkit.plugin.java.JavaPlugin;
  * @param slots live-text regions
  * @param actions authored action IDs
  * @param outline texts, buttons and visuals in reading order, or null for pages from an older compiler
+ * @param icons places for icons that the plugin picks
+ * @param glyphs character of every icon by name
+ * @param tooltip font settings of the painted hover cards, or null for vanilla tooltips
  * @param resourceBase location of generated font files in the plugin JAR
  */
 public record RheaTemplate(String id, String namespace, String font, int width, int height,
                            List<List<Segment>> rows, List<Slot> slots, List<String> actions,
-                           List<Visual> visuals, List<Item> outline, String resourceBase) {
+                           List<Visual> visuals, List<Item> outline, List<Icon> icons,
+                           Map<String, String> glyphs, Tooltip tooltip, String resourceBase) {
     private static final Gson GSON = new Gson();
 
     public RheaTemplate(String id, String namespace, String font, int width, int height,
                         List<List<Segment>> rows, List<Slot> slots, List<String> actions) {
-        this(id, namespace, font, width, height, rows, slots, actions, List.of(), null, null);
+        this(id, namespace, font, width, height, rows, slots, actions, List.of(), null, List.of(), Map.of(), null, null);
     }
 
-    /** Runtime-filled shape measured in the authored page. */
-    public record Visual(String id, String kind, int points, int x, int y, int width, int height) { }
+    /** Runtime-filled shape measured in the authored page. Horizontal meters have a row and font of their own. */
+    public record Visual(String id, String kind, int points, int x, int y, int width, int height,
+                         int row, String font, String action) { }
+
+    /** A square place for an icon.
+     * @param id icon ID
+     * @param x left position in pixels
+     * @param y top position in pixels
+     * @param width size in pixels
+     * @param row glyph row that draws it
+     * @param font font that puts it at its exact height
+     * @param action containing action ID, or null
+     */
+    public record Icon(String id, int x, int y, int width, int row, String font, String action) { }
+
+    /** Font settings of the painted hover cards. */
+    public record Tooltip(double size, int oversample) { }
 
     /** One entry of the page as plain text and buttons.
      * @param type action, slot, label or visual
@@ -95,7 +115,7 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
         if (path == null || !path.endsWith(".json")) throw new IllegalArgumentException("Expected a template JSON path");
         RheaTemplate page = read(plugin.getResource(path));
         return new RheaTemplate(page.id, page.namespace, page.font, page.width, page.height,
-                page.rows, page.slots, page.actions, page.visuals, page.outline, path.substring(0, path.lastIndexOf('/') + 1));
+                page.rows, page.slots, page.actions, page.visuals, page.outline, page.icons, page.glyphs, page.tooltip, path.substring(0, path.lastIndexOf('/') + 1));
     }
 
     /** Reads a descriptor bundled in the plugin JAR.
@@ -126,6 +146,21 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
     public Slot slot(String id) {
         return slots.stream().filter(slot -> slot.id.equals(id)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Unknown Rhea slot: " + id));
+    }
+
+    /** Finds a place for an icon by its authored ID. */
+    public Icon icon(String id) {
+        return (icons == null ? List.<Icon>of() : icons).stream().filter(icon -> icon.id.equals(id)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown Rhea icon: " + id));
+    }
+
+    /** Whether the icons folder has an icon with this name. */
+    public boolean hasGlyph(String name) { return glyphs != null && glyphs.containsKey(name); }
+
+    /** Character of an icon from the icons folder. */
+    String glyph(String name) {
+        if (!hasGlyph(name)) throw new IllegalArgumentException("No icon named " + name);
+        return glyphs.get(name);
     }
 
     /** Finds a meter or bar chart by its authored ID. */

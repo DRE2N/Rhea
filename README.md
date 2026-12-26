@@ -57,6 +57,7 @@ Put these inside a `#rhea-page`:
 | `data-label="heading"` | Text baked in from `rhea.json`.                  |
 | `data-rhea-selected="guide"` | Add `selected` when this key is active.          |
 | `data-rhea-meter="stock"` | Area for a live horizontal meter. Add `data-rhea-direction="vertical"` for a vertical one. |
+| `data-rhea-icon="good"` | Square place for an icon that is chosen when the page opens. |
 | `data-rhea-bars="history"` | Area for two live bar series. Set `data-rhea-points="14"` for the number of pairs. |
 | `data-rhea-group` | Texts that belong together, such as a setting and its options. Only used for Bedrock players. |
 | `data-rhea-alt="search"` | Name of a button that is only a picture, from `rhea.json`. Only used for Bedrock players. |
@@ -77,7 +78,7 @@ Put these inside a `#rhea-page`:
 
 - The canvas can be up to 1000×720. Its height must be divisible by 9 (Minecraft text line height). A page can set its own `width` and `height` in `rhea.json`.
 
-- Meters are nine pixels tall; vertical meters are six pixels wide. Bar charts need at least eight pixels per pair and a height divisible by nine. Put ordinary text slots beside them for labels and values.
+- Horizontal meters may be up to nine pixels tall; vertical meters are six pixels wide. Bar charts need at least eight pixels per pair and a height divisible by nine. Put ordinary text slots beside them for labels and values.
 
 - Pages get separate bitmap fonts. The compiler caches each page beside the output directory; changing one page's HTML or Markdown does not rebuild other pages.
 
@@ -85,8 +86,9 @@ Put these inside a `#rhea-page`:
 
 Bedrock Edition cannot draw the painted pages. Players who join through Geyser and Floodgate get the same page as a native form instead: the text in the order of the HTML, then a button for every bound action. Plugins need no extra code.
 
-- A button is named after the text inside its action. Give picture buttons a `data-rhea-alt`.
+- A button is named after the text inside its action. Give picture buttons a `data-rhea-alt`, or a hover text that starts with the name. Meters inside a button are left out.
 - Put `data-rhea-group` on a row so its label ends up on the buttons ("Hints: On") or in front of the value ("Level: 12").
+- Call `choice(ids, chosen)` for the options of a setting. Two options become one button that switches, more become one button that lists them.
 - Actions inside `<nav>` or `<aside>` come last.
 - Hover text gets its own page, and links inside live text become buttons.
 - A click closes the form. Show the page again if it should stay open.
@@ -142,6 +144,29 @@ rhea.dialog(page, Component.text("Rename"), Component.text("Close"))
     .submit(Component.text("Save"), (player, response) -> rename(player, response.getText("name")))
     .show(player);
 ```
+
+## Icons, meter parts and hover cards
+
+Set `"icons": "icons"` in `rhea.json` to a folder of square SVGs drawn in white. Their file names are the icon names. Mark places with `data-rhea-icon` and fill them with `.icon("good", "bread", NamedTextColor.WHITE)`; the color tints the icon. Icons and meters may sit inside an action. Bedrock forms leave icons out, so always put the name or value in a text slot as well.
+
+A horizontal meter can have several colored parts: `.meter("people", List.of(new Rhea.Span(0, 0.4, green), new Rhea.Span(0.4, 0.7, blue)))`. Later parts cover earlier ones, so a thin part can mark a target.
+
+Add a `tooltip` block to `rhea.json` to replace the vanilla hover box on every page of the plugin:
+
+```json
+"tooltip": {"title": "assets/Bold.ttf", "body": "assets/Medium.ttf", "size": 9,
+  "plain": "assets/paint-tip-plain.png", "card": "assets/paint-tip-card.png"}
+```
+
+Both images are square, with a side that is a multiple of 100 pixels. Text hovers get the plain one. `RheaTip` builds a card with a title, icon, values and meters:
+
+```java
+page.hover("resource:0", RheaTip.of(Component.text("Bread")).icon("bread", GOLD)
+        .value(Component.text("Stock"), Component.text("70 / 500")).meter(0.14, RED));
+page.barHovers("history", cards); // one for each pair of bars
+```
+
+All texts of a card have to be translated already, because they are measured on the server.
 
 ## Back button
 

@@ -55,6 +55,15 @@ for (const id of pages) {
     }
   }
 
+  for (const item of [...page.icons, ...page.visuals.filter(visual => visual.kind === 'horizontal')]) {
+    if (item.row < 0 || item.row >= page.rows.length) throw new Error(`${id}: ${item.id} is outside the page`);
+    if (item.action && !page.actions.includes(item.action)) throw new Error(`${id}: ${item.id} references unknown action ${item.action}`);
+    const [provider] = readJson(path.join(output, 'pack/assets', namespace, `font/${item.font}.json`)).providers;
+    if (provider.ascent > provider.height) throw new Error(`${id}: ${item.id} has an ascent above its height`);
+    if (!fs.existsSync(path.join(output, 'pack/assets', namespace, 'textures', provider.file.split(':')[1])))
+      throw new Error(`${id}: ${item.id} has no texture`);
+  }
+
   for (const [type, ids] of [['action', page.actions], ['slot', page.slots.map(s => s.id)]]) {
     const outlined = new Set(page.outline.filter(item => item.type === type).map(item => item.id));
     for (const target of ids) if (!outlined.has(target)) throw new Error(`${id}: ${type} ${target} is missing in the outline`);

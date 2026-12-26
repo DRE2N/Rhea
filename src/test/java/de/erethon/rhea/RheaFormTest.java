@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 class RheaFormTest {
     private static final Consumer<Player> CLICK = player -> { };
@@ -36,7 +37,12 @@ class RheaFormTest {
     private static RheaForm form(RheaTemplate template, Map<String, Component> slots, List<String> actions, Map<String, Component> hovers) {
         Map<String, Consumer<Player>> bound = new HashMap<>();
         actions.forEach(id -> bound.put(id, CLICK));
-        return RheaForm.of(template, Component.text("Window"), Component.text("Close"), slots, bound, hovers,
+        return form(template, slots, bound, hovers, List.of());
+    }
+
+    private static RheaForm form(RheaTemplate template, Map<String, Component> slots, Map<String, Consumer<Player>> bound,
+                                 Map<String, Component> hovers, List<RheaForm.Choice> choices) {
+        return RheaForm.of(template, Component.text("Window"), Component.text("Close"), slots, bound, hovers, choices,
                 Map.of("stock", new Rhea.Meter(0.42, NamedTextColor.AQUA)), Map.of(), false);
     }
 
@@ -46,6 +52,15 @@ class RheaFormTest {
 
     private static List<String> labels(RheaForm form) {
         return form.buttons().stream().map(button -> plain(button.label())).toList();
+    }
+
+    @Test
+    void iconButtonsAreNamedAfterTheirHoverText() {
+        RheaTemplate page = template("\"good:0\"", "", """
+                {"type":"action","id":"good:0","action":"good:0"},{"type":"visual","id":"stock","action":"good:0"}""");
+        RheaForm form = form(page, Map.of(), List.of("good:0"), Map.of("good:0", Component.text("Bread\nStock: 70")));
+        assertEquals(List.of("Bread", "Explanations"), labels(form));
+        assertEquals("", plain(form.text()));
     }
 
     @Test
@@ -78,6 +93,37 @@ class RheaFormTest {
                 "off", Component.text("Off"), "value", Component.text("12")), List.of("a:0", "a:1"), Map.of());
         assertEquals(List.of("Hints: On", "Hints: Off"), labels(form));
         assertEquals("Level: 12", plain(form.text()));
+    }
+
+    @Test
+    void optionsOfASettingShareOneButton() {
+        RheaTemplate page = template("\"m:0\",\"m:1\",\"s:0\",\"s:1\",\"s:2\"", "messages,on,off,size,small,medium,large", """
+                {"type":"slot","id":"messages","group":0},
+                {"type":"action","id":"m:0","action":"m:0","group":0},{"type":"slot","id":"on","action":"m:0","group":0},
+                {"type":"action","id":"m:1","action":"m:1","group":0},{"type":"slot","id":"off","action":"m:1","group":0},
+                {"type":"slot","id":"size","group":1},
+                {"type":"action","id":"s:0","action":"s:0","group":1},{"type":"slot","id":"small","action":"s:0","group":1},
+                {"type":"action","id":"s:1","action":"s:1","group":1},{"type":"slot","id":"medium","action":"s:1","group":1},
+                {"type":"action","id":"s:2","action":"s:2","group":1},{"type":"slot","id":"large","action":"s:2","group":1}""");
+        Map<String, Component> slots = Map.of("messages", Component.text("Messages"), "on", Component.text("On"), "off", Component.text("Off"),
+                "size", Component.text("Size"), "small", Component.text("Small"), "medium", Component.text("Medium"), "large", Component.text("Large"));
+        Map<String, Consumer<Player>> bound = new HashMap<>();
+        for (String id : List.of("m:0", "m:1", "s:0", "s:1", "s:2")) bound.put(id, player -> { });
+        Map<String, Component> hovers = Map.of("m:0", Component.text("Who may write"), "m:1", Component.text("Who may write"));
+        RheaForm.Choice size = new RheaForm.Choice(List.of("s:0", "s:1", "s:2"), 1);
+
+        RheaForm on = form(page, slots, bound, hovers, List.of(new RheaForm.Choice(List.of("m:0", "m:1"), 0), size));
+        assertEquals(List.of("Messages: On", "Size: Medium", "Explanations"), labels(on));
+        assertSame(bound.get("m:1"), on.buttons().getFirst().action());
+        assertEquals("Messages\nWho may write", plain(on.buttons().getLast().details()));
+        RheaForm sizes = on.details(on.buttons().get(1), false, CLICK);
+        assertEquals("Size", plain(sizes.title()));
+        assertEquals(List.of("Small", "Medium (selected)", "Large", "Back"), labels(sizes));
+        assertSame(bound.get("s:2"), sizes.buttons().get(2).action());
+
+        RheaForm unknown = form(page, slots, bound, hovers, List.of(new RheaForm.Choice(List.of("m:0", "m:1"), -1), size));
+        assertEquals("Messages", labels(unknown).getFirst());
+        assertEquals(List.of("On", "Off", "Back"), labels(unknown.details(unknown.buttons().getFirst(), false, CLICK)));
     }
 
     @Test

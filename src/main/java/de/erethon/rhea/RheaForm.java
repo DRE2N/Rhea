@@ -45,10 +45,27 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
     }
 
     /**
-     * A button with an action or a link. With neither, it opens its details.
+     * A button with an action or a link. With neither, it opens its details and options.
      * @param details explanation that the painted page shows on hover, or null
+     * @param name heading of the details, or null for the first line of the label
+     * @param options buttons below the details
      */
-    record Button(Component label, Component details, Consumer<Player> action, ClickEvent link) { }
+    record Button(Component label, Component details, Consumer<Player> action, ClickEvent link, Component name, List<Button> options) {
+        Button(Component label, Component details, Consumer<Player> action, ClickEvent link) {
+            this(label, details, action, link, null, List.of());
+        }
+
+        Component heading() {
+            return name == null ? firstLine(label) : name;
+        }
+    }
+
+    /** Actions that are the options of one setting. {@code chosen} is the index of the current one, or -1. */
+    record Choice(List<String> ids, int chosen) {
+        Choice {
+            ids = List.copyOf(ids);
+        }
+    }
 
     /** Whether the player plays Bedrock Edition. */
     static boolean wantedBy(Player player) {
@@ -84,7 +101,7 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
     }
 
     static RheaForm of(RheaTemplate template, Component title, Component closeLabel, Map<String, Component> slots,
-                       Map<String, Consumer<Player>> actions, Map<String, Component> hovers,
+                       Map<String, Consumer<Player>> actions, Map<String, Component> hovers, List<Choice> choices,
                        Map<String, Rhea.Meter> meters, Map<String, Rhea.BarSeries> charts, boolean german) {
         List<RheaTemplate.Item> items = template.items();
         Map<String, List<Component>> actionTexts = new LinkedHashMap<>();
@@ -106,6 +123,12 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
         List<Button> navigation = new ArrayList<>();
         List<Button> links = new ArrayList<>();
         Set<Integer> shownGroups = new HashSet<>();
+        Map<String, Choice> choiceOf = new HashMap<>();
+        for (Choice choice : choices) {
+            if (choice.ids().stream().filter(actions::containsKey).count() == choice.ids().size())
+                choice.ids().forEach(id -> choiceOf.put(id, choice));
+        }
+        Set<Choice> shownChoices = new HashSet<>();
         String window = plain(title);
         for (RheaTemplate.Item item : items) {
             String action = action(template, item);
@@ -122,10 +145,17 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
                     // The page left this row empty.
                     if (texts.isEmpty() && withSlots.contains(item.id())) continue;
                     List<Component> group = item.group() == null ? List.of() : groupTexts.getOrDefault(item.group(), List.of());
-                    Component label = label(item, texts, group, body, german);
+                    if (choiceOf.get(item.id()) instanceof Choice choice) {
+                        if (shownChoices.add(choice))
+                            (item.nav() ? navigation : buttons).add(choice(choice, group, actionTexts, actions, hovers, german));
+                        continue;
+                    }
+                    Component label = label(item, texts, details, group, body, german);
                     (item.nav() ? navigation : buttons).add(new Button(label, details, actions.get(item.id()), null));
                 }
                 case "visual" -> {
+                    // Without its button nobody could tell what the meter stands for.
+                    if (action != null) continue;
                     if (meters.get(item.id()) instanceof Rhea.Meter meter) body.add(meter(meter));
                     if (charts.get(item.id()) instanceof Rhea.BarSeries chart) body.addAll(chart(chart));
                 }
@@ -147,6 +177,27 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
         buttons.addAll(links);
         buttons.addAll(navigation);
         return finish(title, closeLabel, body, buttons, actions.get(Rhea.BACK), german);
+    }
+
+    /** One button that shows the current option. It switches between two options and lists more of them. */
+    private static Button choice(Choice choice, List<Component> group, Map<String, List<Component>> texts,
+                                 Map<String, Consumer<Player>> actions, Map<String, Component> hovers, boolean german) {
+        List<Component> names = new ArrayList<>();
+        for (String id : choice.ids()) names.add(line(texts.getOrDefault(id, List.of(Component.text(id))), " "));
+        boolean known = choice.chosen() >= 0 && choice.chosen() < names.size();
+        Component name = group.isEmpty() ? null : line(group, " ");
+        Component label = !known ? name == null ? line(names, " / ") : name
+                : name == null ? names.get(choice.chosen()) : line(List.of(name, names.get(choice.chosen())), ": ");
+        List<Component> explanations = choice.ids().stream().map(hovers::get).filter(Objects::nonNull).distinct().toList();
+        Component details = explanations.isEmpty() ? null : line(explanations, "\n");
+        if (known && names.size() == 2) return new Button(label, details, actions.get(choice.ids().get(1 - choice.chosen())), null, name, List.of());
+        List<Button> options = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            Component option = i != choice.chosen() ? names.get(i)
+                    : names.get(i).append(Component.text(german ? " (ausgewählt)" : " (selected)"));
+            options.add(new Button(option, null, actions.get(choice.ids().get(i)), null));
+        }
+        return new Button(label, details, null, null, name, options);
     }
 
     /** A prompt with all of its text and choices. Choices without action or tooltip become part of the text. */
@@ -178,7 +229,7 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
         Set<String> seen = new HashSet<>();
         for (Button button : buttons) {
             if (button.action() == null || button.details() == null || !seen.add(plain(button.details()))) continue;
-            explained.add(firstLine(button.label()).decorate(TextDecoration.BOLD).append(Component.newline())
+            explained.add(button.heading().decorate(TextDecoration.BOLD).append(Component.newline())
                     .append(Component.empty().decoration(TextDecoration.BOLD, false).append(clean(button.details()))));
         }
         if (!explained.isEmpty())
@@ -187,20 +238,24 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
         return new RheaForm(title, closeLabel, body, all);
     }
 
-    /** The page behind a button that only explains something. */
+    /** The page behind a button that explains something or lists options. */
     RheaForm details(Button button, boolean german, Consumer<Player> back) {
-        return new RheaForm(firstLine(button.label()), closeLabel, List.of(clean(button.details())),
-                List.of(new Button(Component.text(german ? "Zurück" : "Back"), null, back, null)));
+        List<Button> all = new ArrayList<>(button.options());
+        all.add(new Button(Component.text(german ? "Zurück" : "Back"), null, back, null));
+        return new RheaForm(button.heading(), closeLabel, button.details() == null ? List.of() : List.of(clean(button.details())), all);
     }
 
     Component text() {
         return line(body, "\n");
     }
 
-    private static Component label(RheaTemplate.Item item, List<Component> texts, List<Component> group,
+    private static Component label(RheaTemplate.Item item, List<Component> texts, Component details, List<Component> group,
                                    List<Component> body, boolean german) {
         List<Component> readable = texts.stream().filter(RheaForm::readable).toList();
-        if (readable.isEmpty()) return name(item, texts, german);
+        if (readable.isEmpty()) {
+            // Buttons with only an icon explain themselves on hover, and that starts with their name.
+            return item.text() == null && texts.isEmpty() && details != null ? firstLine(details) : name(item, texts, german);
+        }
         Component label = readable.getFirst();
         List<Component> second = new ArrayList<>();
         int length = 0;
