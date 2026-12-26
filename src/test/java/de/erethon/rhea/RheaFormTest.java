@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 class RheaFormTest {
@@ -61,6 +62,16 @@ class RheaFormTest {
         RheaForm form = form(page, Map.of(), List.of("good:0"), Map.of("good:0", Component.text("Bread\nStock: 70")));
         assertEquals(List.of("Bread", "Explanations"), labels(form));
         assertEquals("", plain(form.text()));
+    }
+
+    @Test
+    void areasOfAMapAreNamedAfterTheirFirstTwoLines() {
+        RheaTemplate page = template("\"war:3\",\"war:4\"", "", """
+                {"type":"area","id":"war:3","action":"war:3"},{"type":"area","id":"war:4","action":"war:4"}""");
+        RheaForm form = form(page, Map.of(), List.of("war:3"), Map.of("war:3", Component.text("Northkeep\nContested\nValue: 20"),
+                "war:4", Component.text("Southkeep")));
+        assertEquals("Northkeep\nContested", labels(form).getFirst());
+        assertFalse(labels(form).contains("Southkeep"));
     }
 
     @Test

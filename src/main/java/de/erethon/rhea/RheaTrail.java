@@ -23,6 +23,7 @@ import java.util.function.Consumer;
 final class RheaTrail {
     /** How long after a click a page still counts as opened by it. Pages may load their data first. */
     static final long LINK_MILLIS = 5000;
+    private static final long SHOW_MILLIS = 1000;
     private static final String KEY = "rhea:trail";
 
     private static boolean listening;
@@ -50,6 +51,28 @@ final class RheaTrail {
     /** Remembers that the player clicked something, which links the next window to the current one. */
     void click(long now) {
         state.put("clicked", now);
+        leave();
+    }
+
+    /** @return stands for the window the player looks at, null if they closed it or clicked on something in it */
+    Object view() {
+        return state.get("view");
+    }
+
+    /** Remembers that the current window is not in front any more. */
+    void leave() {
+        state.remove("view");
+    }
+
+    /** Replaces what opens the current window again, without a new step. */
+    void update(Consumer<Player> reopen) {
+        List<Map.Entry<String, Consumer<Player>>> steps = steps();
+        if (!steps.isEmpty()) steps.addLast(Map.entry(steps.removeLast().getKey(), reopen));
+    }
+
+    /** Whether the client may not have shown the window yet. */
+    boolean justShown(long now) {
+        return state.get("shown") instanceof Long time && now - time < SHOW_MILLIS;
     }
 
     /** Adds a window. One that is already on the trail is returned to, one that nothing led to starts a new trail. */
@@ -69,6 +92,7 @@ final class RheaTrail {
         steps.add(Map.entry(route, reopen));
         state.remove("clicked");
         state.put("shown", now);
+        state.put("view", new Object());
     }
 
     /** Leaves the current window.
@@ -79,6 +103,7 @@ final class RheaTrail {
         if (!steps.isEmpty()) steps.removeLast();
         state.remove("clicked");
         state.put("shown", now);
+        leave();
         return steps.isEmpty() ? null : steps.getLast().getValue();
     }
 

@@ -37,6 +37,8 @@ const bodyFontSize = manifest.bodyFontSize ?? 16;
 const bodyFontOversample = manifest.bodyFontOversample ?? 4;
 const packVersion = manifest.packVersion ?? [97, 1];
 const tooltipSize = manifest.tooltip?.size ?? 9;
+// The same spacing glyphs as in the page fonts.
+const BACKWARDS = {'\uF000': -1, '\uF009': -2, '\uF008': -4, '\uF007': -8, '\uF006': -16, '\uF005': -32, '\uF004': -64, '\uF003': -128, '\uF002': -256, '\uF001': -512};
 const iconColumns = 8;
 const iconPixels = 96;
 
@@ -80,6 +82,8 @@ const slotFonts = new Map();
 // Fonts for meters and icons, one per size and position inside a glyph row.
 const fillFonts = new Set();
 const iconFonts = new Set();
+// Drawn maps by fingerprint. Pages with the same map share its fonts.
+const drawnMaps = new Map();
 const cacheRoot = `${output}-cache`;
 const freshPages = new Map();
 
@@ -137,6 +141,7 @@ try {
         for (const shift of meta.fontShifts) fontShifts.add(shift);
         for (const name of meta.fillFonts) fillFonts.add(name);
         for (const name of meta.iconFonts) iconFonts.add(name);
+        for (const key of meta.maps) restoreMap(key);
         console.log(`Reused ${id}`);
         continue;
       }
@@ -263,7 +268,7 @@ try {
       // The page as plain text and buttons in reading order, for players whose game cannot draw it.
       const groups = [...document.querySelectorAll('[data-rhea-group]')];
       const outline = [];
-      for (const node of canvas.querySelectorAll('[data-rhea-action], [data-rhea-slot], [data-label], [data-rhea-meter], [data-rhea-bars]')) {
+      for (const node of canvas.querySelectorAll('[data-rhea-action], [data-rhea-slot], [data-label], [data-rhea-meter], [data-rhea-bars], [data-rhea-map]')) {
         if (!node.getClientRects().length) continue;
         const group = groups.indexOf(node.closest('[data-rhea-group]'));
         const add = (type, id, text) => outline.push({type, id, text,
@@ -273,6 +278,7 @@ try {
           add('action', node.getAttribute('data-rhea-action'), node.getAttribute('data-rhea-alt') || undefined);
         if (node.hasAttribute('data-rhea-slot')) add('slot', node.getAttribute('data-rhea-slot'));
         else if (node.hasAttribute('data-label')) add('label', undefined, node.textContent.trim());
+        if (node.hasAttribute('data-rhea-map')) add('map', node.getAttribute('data-rhea-map'));
         if (node.hasAttribute('data-rhea-meter') || node.hasAttribute('data-rhea-bars'))
           add('visual', node.getAttribute('data-rhea-meter') || node.getAttribute('data-rhea-bars'));
       }
@@ -294,6 +300,10 @@ try {
         })),
         icons: [...document.querySelectorAll('[data-rhea-icon]')].filter(node => node.getClientRects().length).map(node => ({
           id: node.getAttribute('data-rhea-icon'), ...rect(node)
+        })),
+        maps: [...document.querySelectorAll('[data-rhea-map]')].filter(node => node.getClientRects().length).map(node => ({
+          id: node.getAttribute('data-rhea-map'), source: node.getAttribute('data-rhea-shapes'),
+          marker: Number(node.getAttribute('data-rhea-marker') || 16), ...rect(node)
         }))
       };
     });
@@ -317,6 +327,29 @@ try {
     if (geometry.icons.length && !icons.size) throw new Error(`${id}: data-rhea-icon needs an "icons" folder in rhea.json`);
     pageFillFonts.forEach(name => fillFonts.add(name));
     pageIconFonts.forEach(name => iconFonts.add(name));
+
+    // The areas of a map are actions of their own, but their click areas follow their borders.
+    const maps = [];
+    const pageMaps = [];
+    for (const map of geometry.maps) {
+      const {key, drawn} = await drawMap(context, id, map);
+      pageMaps.push(key);
+      const areas = drawn.areas.map(area => {
+        const mark = size => {
+          const y = Math.round(area.marker[1] - size / 2);
+          const {row, offset} = glyphRow(y, size);
+          const font = placedFont('icons', size, offset);
+          pageIconFonts.add(font);
+          iconFonts.add(font);
+          return {x: Math.round(area.marker[0] - size / 2), row, width: size, font};
+        };
+        const size = Math.round(map.marker * dialogScale);
+        return {...area, marker: icons.size ? mark(size) : undefined, plate: icons.size ? mark(size + 4) : undefined};
+      });
+      maps.push({id: map.id, row: drawn.row, font: `map_${key}`, hitFont: `map_${key}_hits`, areas});
+      geometry.outline = geometry.outline.flatMap(item => item.type === 'map' && item.id === map.id
+        ? areas.map(area => ({...item, type: 'area', id: `${map.id}:${area.id}`})) : [item]);
+    }
 
     // Register the exact CSS font used by each live slot.
     for (const slot of geometry.slots) {
@@ -413,11 +446,12 @@ try {
       id, namespace, font: `${namespace}:${fontId}_${id}`, width, height, rows, slots: geometry.slots,
       visuals: geometry.visuals, icons: geometry.icons, glyphs: Object.fromEntries(icons),
       tooltip: manifest.tooltip ? {size: tooltipSize, oversample: bodyFontOversample} : undefined,
-      actions: geometry.actions.map(a => a.id), outline: geometry.outline
+      maps, actions: [...geometry.actions.map(a => a.id), ...maps.flatMap(map => map.areas.map(area => `${map.id}:${area.id}`))],
+      outline: geometry.outline
     }));
     pageProviders.set(id, providers);
     freshPages.set(id, {key: cacheKey, slotKeys: pageSlotKeys, shifts: pageShifts, textures: pageTextures,
-      fillFonts: pageFillFonts, iconFonts: pageIconFonts});
+      fillFonts: pageFillFonts, iconFonts: pageIconFonts, maps: pageMaps});
     console.log(`Compiled ${id}: ${rows.length} rows, ${geometry.actions.length} actions`);
   }
 
@@ -467,7 +501,7 @@ try {
     for (const name of meta.textures) fs.copyFileSync(path.join(artworkDir, name), path.join(cached, 'textures', name));
     fs.writeFileSync(path.join(cached, 'meta.json'), JSON.stringify({key: meta.key,
       slotFonts: [...meta.slotKeys].map(key => ({key, ...slotFonts.get(key)})), fontShifts: [...meta.shifts],
-      fillFonts: [...meta.fillFonts], iconFonts: [...meta.iconFonts]}));
+      fillFonts: [...meta.fillFonts], iconFonts: [...meta.iconFonts], maps: meta.maps}));
   }
 
   if (manifest.tooltip) writeTooltip(icons);
@@ -584,6 +618,147 @@ async function renderIcons(context) {
   await page.close();
   fs.writeFileSync(path.join(textureDir, 'icons.png'), PNG.sync.write(sheet, {deflateLevel: 9}));
   return glyphs;
+}
+
+// Draws the areas of a map as white glyphs that the plugin tints: one for the area, one for stripes and one for its outline.
+// Each is cut into glyph rows, so that markers can lie on top. The click areas are separate, because a glyph is always
+// clicked as a rectangle: strips of a few pixels that follow the border, all in the row above the map.
+async function drawMap(context, page, map) {
+  const file = path.resolve(source, map.source || '');
+  if (!file.startsWith(source + path.sep) || !file.endsWith('.json') || !fs.existsSync(file))
+    throw new Error(`${page}: data-rhea-shapes of ${map.id} must be a .json file inside the source folder`);
+  const text = fs.readFileSync(file, 'utf8');
+  const key = createHash('sha256').update(fs.readFileSync(fileURLToPath(import.meta.url))).update(text)
+    .update(JSON.stringify({map, width, height, renderScale, dialogScale, namespace})).digest('hex').slice(0, 12);
+  if (fs.existsSync(path.join(cacheRoot, 'maps', key, 'map.json'))) restoreMap(key);
+  if (drawnMaps.has(key)) return {key, drawn: drawnMaps.get(key)};
+  const shapes = JSON.parse(text);
+  const ids = new Set();
+  for (const shape of shapes.shapes) {
+    if (!/^[a-z0-9_-]+$/.test(shape.id) || ids.has(shape.id) || !/^[MLHVCSQTAZmlhvcsqtaz0-9 .,-]+$/.test(shape.path) || shape.marker?.length !== 2)
+      throw new Error(`${page}: invalid or duplicate area ${shape.id} in ${map.source}`);
+    ids.add(shape.id);
+  }
+  const folder = path.join(cacheRoot, 'maps', key);
+  const textures = path.join(folder, 'textures');
+  fs.rmSync(folder, {recursive: true, force: true});
+  fs.mkdirSync(textures, {recursive: true});
+
+  // Same size and scale as the page itself, so that pixels of the areas and of the page line up.
+  const canvas = await context.newPage();
+  await canvas.setViewportSize({width: pageWidth, height: pageHeight});
+  await canvas.setContent(`<style>html, body { margin: 0; background: transparent } svg { position: absolute; left: ${map.x}px; top: ${map.y}px }</style>
+    <svg width="${map.width}" height="${map.height}" viewBox="0 0 ${shapes.width} ${shapes.height}" preserveAspectRatio="none">
+      <defs><pattern id="stripes" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2.6" height="7" fill="#fff"/></pattern>
+        <mask id="inside"><path fill="#fff"/><path fill="none" stroke="#000" stroke-width="1.5"/></mask><clipPath id="clip"><path/></clipPath></defs>
+      <g id="solid" class="layer"><path fill="#fff"/></g>
+      <g id="fill" class="layer" mask="url(#inside)"><path fill="#fff" fill-opacity=".6"/></g>
+      <g id="stripe" class="layer" mask="url(#inside)"><path fill="url(#stripes)" fill-opacity=".6"/></g>
+      <g id="edge" class="layer" clip-path="url(#clip)"><path fill="none" stroke="#fff" stroke-width="4.4" stroke-linejoin="round"/></g></svg>`);
+  const scaleX = map.width / shapes.width * dialogScale, scaleY = map.height / shapes.height * dialogScale;
+  const left = map.x * dialogScale, top = map.y * dialogScale;
+  const providers = [];
+  let codepoint = 0xE000;
+  const row = Math.floor((Math.round(top) - 4) / rowHeight);
+  if (row < 0) throw new Error(`${page}: map ${map.id} needs a glyph row above it`);
+  const strip = 3;
+  const strips = Math.ceil((Math.round(map.height * dialogScale)) / strip);
+  const areas = [];
+  for (const shape of shapes.shapes) {
+    const bounds = await canvas.evaluate(d => {
+      document.querySelectorAll('path').forEach(node => node.setAttribute('d', d));
+      const box = document.querySelector('#solid path').getBBox();
+      return {x: box.x, y: box.y, right: box.x + box.width, bottom: box.y + box.height};
+    }, shape.path);
+    const x0 = Math.max(0, Math.floor(left + bounds.x * scaleX) - 1), x1 = Math.min(width, Math.ceil(left + bounds.right * scaleX) + 1);
+    const y0 = Math.floor((top + bounds.y * scaleY) / rowHeight), y1 = Math.min(height / rowHeight, Math.ceil((top + bounds.bottom * scaleY) / rowHeight));
+    if (bounds.x < -.5 || bounds.y < -.5 || bounds.right > shapes.width + .5 || bounds.bottom > shapes.height + .5)
+      throw new Error(`${page}: area ${shape.id} is outside its map`);
+    const layers = {};
+    for (const layer of ['solid', 'fill', 'stripe', 'edge']) {
+      await canvas.evaluate(visible => document.querySelectorAll('.layer').forEach(node => { node.style.display = node.id === visible ? '' : 'none'; }), layer);
+      layers[layer] = PNG.sync.read(await canvas.screenshot({omitBackground: true}));
+    }
+    const alpha = (png, x, y) => x < 0 || y < 0 || x >= png.width || y >= png.height ? 0 : png.data[(y * png.width + x) * 4 + 3];
+    const tiles = [];
+    for (let line = y0; line < y1; line++) for (let x = x0; x < x1; x += maxGlyphWidth) {
+      const tile = {row: line, x, width: Math.min(maxGlyphWidth, x1 - x)};
+      for (const layer of ['fill', 'stripe', 'edge']) {
+        const piece = new PNG({width: tile.width * renderScale, height: rowHeight * renderScale});
+        let painted = false;
+        for (let py = 0; py < piece.height; py++) for (let px = 0; px < piece.width; px++) {
+          const value = alpha(layers[layer], x * renderScale + px, line * rowHeight * renderScale + py);
+          piece.data.fill(255, (py * piece.width + px) * 4, (py * piece.width + px) * 4 + 3);
+          piece.data[(py * piece.width + px) * 4 + 3] = value;
+          painted ||= value > 25;
+        }
+        if (!painted) continue;
+        const guard = piece.width * 4 - 1;
+        if (piece.data[guard] === 0) piece.data[guard] = 1;
+        const filename = `map_${key}_${codepoint.toString(16)}.png`;
+        fs.writeFileSync(path.join(textures, filename), PNG.sync.write(piece, {deflateLevel: 9}));
+        tile[layer] = String.fromCodePoint(codepoint);
+        providers.push({type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7, height: rowHeight, chars: [tile[layer]]});
+        if (++codepoint === 0xF000) throw new Error(`${page}: map ${map.id} has too many areas`);
+      }
+      if (tile.fill || tile.edge) tiles.push(tile);
+    }
+
+    // A run of strips goes down the area. It only ever moves left between two strips, since a gap would be clickable too.
+    const runs = [];
+    for (let index = 0; index < strips; index++) {
+      const y = Math.floor((Math.round(top) + index * strip + strip / 2) * renderScale);
+      for (let x = x0; x < x1; x++) {
+        const inside = at => at < x1 && alpha(layers.solid, Math.floor((at + .5) * renderScale), y) > 127;
+        if (!inside(x)) continue;
+        const start = x;
+        while (inside(x)) x++;
+        runs.push({index, x: start, width: x - start});
+      }
+    }
+    const hits = [];
+    for (const run of runs) {
+      let hit = hits.find(entry => entry.x + entry.width >= run.x);
+      if (!hit) hits.push(hit = {x: run.x, width: 0, text: ''});
+      else hit.text += backwards(hit.x + hit.width - run.x);
+      for (let bit = 5, rest = run.width; bit >= 0; bit--) for (; rest >= 1 << bit; rest -= 1 << bit)
+        hit.text += String.fromCodePoint(0xE000 + run.index * 6 + bit) + '\uF000';
+      hit.width = run.x + run.width - hit.x;
+    }
+    if (!tiles.length || !hits.length) throw new Error(`${page}: area ${shape.id} is too small`);
+    areas.push({id: shape.id, marker: [left + shape.marker[0] * scaleX, top + shape.marker[1] * scaleY], tiles, hits});
+  }
+  await canvas.close();
+
+  // One image with an all but invisible glyph for each power of two, used at every height.
+  const glyphs = new PNG({width: 6 * 32, height: strip});
+  for (let bit = 0; bit < 6; bit++) glyphs.data[(bit * 32 + (1 << bit) - 1) * 4 + 3] = 1;
+  fs.writeFileSync(path.join(textures, `map_${key}_hits.png`), PNG.sync.write(glyphs));
+  const hitProviders = [{type: 'space', advances: BACKWARDS}];
+  for (let index = 0; index < strips; index++) hitProviders.push({type: 'bitmap', file: `${namespace}:font/map_${key}_hits.png`,
+    ascent: 7 - (Math.round(top) + index * strip - row * rowHeight), height: strip,
+    chars: [String.fromCodePoint(...Array.from({length: 6}, (_, bit) => 0xE000 + index * 6 + bit))]});
+  fs.writeFileSync(path.join(folder, 'font.json'), JSON.stringify({providers}));
+  fs.writeFileSync(path.join(folder, 'hits.json'), JSON.stringify({providers: hitProviders}));
+  fs.writeFileSync(path.join(folder, 'map.json'), JSON.stringify({row, areas}));
+  restoreMap(key);
+  return {key, drawn: drawnMaps.get(key)};
+}
+
+function restoreMap(key) {
+  if (drawnMaps.has(key)) return;
+  const folder = path.join(cacheRoot, 'maps', key);
+  fs.cpSync(path.join(folder, 'textures'), textureDir, {recursive: true});
+  fs.copyFileSync(path.join(folder, 'font.json'), path.join(fontDir, `map_${key}.json`));
+  fs.copyFileSync(path.join(folder, 'hits.json'), path.join(fontDir, `map_${key}_hits.json`));
+  drawnMaps.set(key, JSON.parse(fs.readFileSync(path.join(folder, 'map.json'), 'utf8')));
+}
+
+function backwards(pixels) {
+  let result = '';
+  for (const [glyph, advance] of Object.entries(BACKWARDS).sort((a, b) => a[1] - b[1]))
+    for (; pixels >= -advance; pixels += advance) result += glyph;
+  return result;
 }
 
 function writeIconFont(name, icons, ascent = 7 - placement(name).offset) {
@@ -726,7 +901,7 @@ function shiftedFont(name, shift) {
 // Reject geometry that cannot map cleanly to the dialog's glyph rows.
 function validateGeometry(id, geometry, width, height) {
   if (geometry.canvas.width !== width || geometry.canvas.height !== height) throw new Error(`${id}: canvas mismatch`);
-  const entries = [...geometry.actions, ...geometry.slots, ...geometry.visuals, ...geometry.icons];
+  const entries = [...geometry.actions, ...geometry.slots, ...geometry.visuals, ...geometry.icons, ...geometry.maps];
   const ids = new Set();
   for (const item of entries) {
     if (geometry.slots.includes(item) && !['left', 'center', 'right'].includes(item.align))
@@ -757,7 +932,7 @@ function validateGeometry(id, geometry, width, height) {
     if (a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y) {
       const action = geometry.actions.includes(a) ? a : geometry.actions.includes(b) ? b : null;
       const slot = action === a ? b : a;
-      if (action && !geometry.actions.includes(slot) && slot.x >= action.x && slot.y >= action.y &&
+      if (action && !geometry.actions.includes(slot) && !geometry.maps.includes(slot) && slot.x >= action.x && slot.y >= action.y &&
           slot.x + slot.width <= action.x + action.width &&
           slot.y + slot.height <= action.y + action.height) {
         slot.action = action.id;

@@ -23,18 +23,19 @@ import org.bukkit.plugin.java.JavaPlugin;
  * @param outline texts, buttons and visuals in reading order, or null for pages from an older compiler
  * @param icons places for icons that the plugin picks
  * @param glyphs character of every icon by name
+ * @param maps maps with areas of any shape
  * @param tooltip font settings of the painted hover cards, or null for vanilla tooltips
  * @param resourceBase location of generated font files in the plugin JAR
  */
 public record RheaTemplate(String id, String namespace, String font, int width, int height,
                            List<List<Segment>> rows, List<Slot> slots, List<String> actions,
                            List<Visual> visuals, List<Item> outline, List<Icon> icons,
-                           Map<String, String> glyphs, Tooltip tooltip, String resourceBase) {
+                           Map<String, String> glyphs, List<AreaMap> maps, Tooltip tooltip, String resourceBase) {
     private static final Gson GSON = new Gson();
 
     public RheaTemplate(String id, String namespace, String font, int width, int height,
                         List<List<Segment>> rows, List<Slot> slots, List<String> actions) {
-        this(id, namespace, font, width, height, rows, slots, actions, List.of(), null, List.of(), Map.of(), null, null);
+        this(id, namespace, font, width, height, rows, slots, actions, List.of(), null, List.of(), Map.of(), List.of(), null, null);
     }
 
     /** Runtime-filled shape measured in the authored page. Horizontal meters have a row and font of their own. */
@@ -52,12 +53,33 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
      */
     public record Icon(String id, int x, int y, int width, int row, String font, String action) { }
 
+    /** A map whose areas are actions with the ID {@code map:area}.
+     * @param row glyph row that holds the click areas
+     * @param font font with the painted areas
+     * @param hitFont font with the click areas
+     */
+    public record AreaMap(String id, int row, String font, String hitFont, List<Area> areas) { }
+
+    /** One area of a map.
+     * @param marker place for an icon in its middle, or null if there are no icons
+     * @param plate slightly larger place behind the marker
+     * @param tiles painted parts
+     * @param hits invisible glyphs that cover the area
+     */
+    public record Area(String id, Icon marker, Icon plate, List<Tile> tiles, List<Hit> hits) { }
+
+    /** White glyphs for a part of an area. Each is null if there is nothing to paint. */
+    public record Tile(int row, int x, int width, String fill, String stripe, String edge) { }
+
+    /** Invisible glyphs that start at {@code x} and end {@code width} pixels further right. */
+    public record Hit(int x, int width, String text) { }
+
     /** Font settings of the painted hover cards. */
     public record Tooltip(double size, int oversample) { }
 
     /** One entry of the page as plain text and buttons.
-     * @param type action, slot, label or visual
-     * @param id action, slot or visual ID, null for labels
+     * @param type action, area, slot, label or visual
+     * @param id action, area, slot or visual ID, null for labels
      * @param text text of a label, or the name of an action that is only a picture
      * @param action containing action ID, or null
      * @param group number of the containing {@code data-rhea-group}, or null
@@ -115,7 +137,7 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
         if (path == null || !path.endsWith(".json")) throw new IllegalArgumentException("Expected a template JSON path");
         RheaTemplate page = read(plugin.getResource(path));
         return new RheaTemplate(page.id, page.namespace, page.font, page.width, page.height,
-                page.rows, page.slots, page.actions, page.visuals, page.outline, page.icons, page.glyphs, page.tooltip, path.substring(0, path.lastIndexOf('/') + 1));
+                page.rows, page.slots, page.actions, page.visuals, page.outline, page.icons, page.glyphs, page.maps, page.tooltip, path.substring(0, path.lastIndexOf('/') + 1));
     }
 
     /** Reads a descriptor bundled in the plugin JAR.
@@ -161,6 +183,13 @@ public record RheaTemplate(String id, String namespace, String font, int width, 
     String glyph(String name) {
         if (!hasGlyph(name)) throw new IllegalArgumentException("No icon named " + name);
         return glyphs.get(name);
+    }
+
+    /** Finds an area by the ID of its action, such as {@code war:12}. */
+    public Area area(String action) {
+        for (AreaMap map : maps == null ? List.<AreaMap>of() : maps) for (Area area : map.areas())
+            if (action.equals(map.id() + ":" + area.id())) return area;
+        throw new IllegalArgumentException("Unknown Rhea area: " + action);
     }
 
     /** Finds a meter or bar chart by its authored ID. */

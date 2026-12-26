@@ -59,6 +59,7 @@ Put these inside a `#rhea-page`:
 | `data-rhea-meter="stock"` | Area for a live horizontal meter. Add `data-rhea-direction="vertical"` for a vertical one. |
 | `data-rhea-icon="good"` | Square place for an icon that is chosen when the page opens. |
 | `data-rhea-bars="history"` | Area for two live bar series. Set `data-rhea-points="14"` for the number of pairs. |
+| `data-rhea-map="war"` | A map whose areas can have any shape. `data-rhea-shapes="assets/war.json"` names the file with the shapes and `data-rhea-marker="16"` the size of the icons on it. |
 | `data-rhea-group` | Texts that belong together, such as a setting and its options. Only used for Bedrock players. |
 | `data-rhea-alt="search"` | Name of a button that is only a picture, from `rhea.json`. Only used for Bedrock players. |
 
@@ -81,6 +82,22 @@ Put these inside a `#rhea-page`:
 - Horizontal meters may be up to nine pixels tall; vertical meters are six pixels wide. Bar charts need at least eight pixels per pair and a height divisible by nine. Put ordinary text slots beside them for labels and values.
 
 - Pages get separate bitmap fonts. The compiler caches each page beside the output directory; changing one page's HTML or Markdown does not rebuild other pages.
+
+## Maps
+
+A map is an element with `data-rhea-map` and a file with its areas. Draw the terrain as its CSS background.
+
+```json
+{"width": 300, "height": 269, "shapes": [{"id": "12", "marker": [120, 80], "path": "M100 60L140 60L140 100Z"}]}
+```
+
+Every area is an action called `map:area`, such as `war:12`, so it takes clicks and hover texts like any other. `area("war:12", Rhea.Area.of(color))` tints it. Add `striped`, `outlined` or `marked` for stripes, a border, or an icon in its middle. An icon called `marker` is painted dark behind the others. The click areas follow the borders in steps of three pixels.
+
+Put the map last in the page, because Bedrock players get its areas as a list of buttons.
+
+## Live pages
+
+Call `live()` on a dialog to keep it up to date while it is open. Rhea opens its `route` again every second and only sends the page if something on it changed, so no refresh button is needed. Show countdowns in minutes, not in seconds. Pages with inputs and Bedrock forms stay as they are.
 
 ## Bedrock players
 

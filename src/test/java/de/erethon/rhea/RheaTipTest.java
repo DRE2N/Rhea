@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
 
 class RheaTipTest {
     private static final RheaTemplate TEMPLATE = new RheaTemplate("page", "rhea", "rhea:ui", 100, 9, List.of(), List.of(), List.of(),
-            List.of(), null, List.of(), Map.of("bread", "\uE000"), new RheaTemplate.Tooltip(9, 4), "");
+            List.of(), null, List.of(), Map.of("bread", "\uE000"), List.of(), new RheaTemplate.Tooltip(9, 4), "");
 
     @Test
     void plainTextKeepsEverythingButTheMeter() {
@@ -53,5 +53,13 @@ class RheaTipTest {
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
+    }
+
+    @Test
+    void cardsWithTheSameContentAreEqual() {
+        RheaTip first = RheaTip.of(Component.text("Bread")).icon("bread", NamedTextColor.RED).meter(.5, NamedTextColor.RED);
+        RheaTip same = RheaTip.of(Component.text("Bread")).icon("bread", NamedTextColor.RED).meter(.5, NamedTextColor.RED);
+        org.junit.jupiter.api.Assertions.assertEquals(first.content(), same.content());
+        org.junit.jupiter.api.Assertions.assertNotEquals(first.content(), same.meter(.6, NamedTextColor.RED).content());
     }
 }

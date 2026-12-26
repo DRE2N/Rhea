@@ -153,6 +153,13 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
                     Component label = label(item, texts, details, group, body, german);
                     (item.nav() ? navigation : buttons).add(new Button(label, details, actions.get(item.id()), null));
                 }
+                case "area" -> {
+                    Component details = hovers.get(item.id());
+                    if (details == null || !actions.containsKey(item.id())) continue;
+                    // Its name and the most important line. The rest is on the page behind it.
+                    String[] lines = plain(details).split("\n", 3);
+                    buttons.add(new Button(Component.text(lines.length < 2 ? lines[0] : lines[0] + "\n" + lines[1]), null, actions.get(item.id()), null));
+                }
                 case "visual" -> {
                     // Without its button nobody could tell what the meter stands for.
                     if (action != null) continue;

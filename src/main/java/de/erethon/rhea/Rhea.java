@@ -25,8 +25,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** Shows compiled Rhea pages as Paper dialogs. Keep one instance per plugin. */
 public final class Rhea {
@@ -48,6 +51,7 @@ public final class Rhea {
     private final JavaPlugin plugin;
     private final RheaText text;
     private final Map<String, RheaText> slotFonts = new HashMap<>();
+    private final RheaLive updates;
 
     /** Uses the plugin scheduler for click callbacks and the close button.
      * @param plugin owning plugin
@@ -61,6 +65,7 @@ public final class Rhea {
     public Rhea(JavaPlugin plugin, RheaText text) {
         this.plugin = Objects.requireNonNull(plugin);
         this.text = text;
+        updates = new RheaLive(plugin);
     }
 
     /**
@@ -117,12 +122,37 @@ public final class Rhea {
         List<Span> spans() { return parts.isEmpty() ? List.of(new Span(0, fraction, color)) : parts; }
     }
 
+    /** How an area of a map looks.
+     * @param color tint of the whole area
+     * @param stripes color of stripes on top, or null
+     * @param outline color of a line along its border, or null
+     * @param marker icon in its middle, or null
+     * @param markerColor tint of the marker
+     */
+    public record Area(TextColor color, TextColor stripes, TextColor outline, String marker, TextColor markerColor) {
+        private static final TextColor PLATE = TextColor.color(0x12181B);
+
+        public Area {
+            Objects.requireNonNull(color);
+            if (marker != null) Objects.requireNonNull(markerColor);
+        }
+
+        public static Area of(TextColor color) { return new Area(color, null, null, null, null); }
+
+        public Area striped(TextColor stripes) { return new Area(color, Objects.requireNonNull(stripes), outline, marker, markerColor); }
+
+        public Area outlined(TextColor outline) { return new Area(color, stripes, Objects.requireNonNull(outline), marker, markerColor); }
+
+        /** Puts an icon from the icons folder in the middle. An icon called {@code marker} is painted dark behind it. */
+        public Area marked(String icon, TextColor tint) { return new Area(color, stripes, outline, Objects.requireNonNull(icon), tint); }
+    }
+
     private record IconGlyph(String name, TextColor color) { }
 
     /** What the painted page shows beyond text: shapes, icons and hover cards. */
     private record Decor(Map<String, Meter> meters, Map<String, BarSeries> charts, Map<String, IconGlyph> icons,
-                         Map<String, RheaTip> tips, Map<String, List<RheaTip>> chartTips) {
-        static final Decor NONE = new Decor(Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+                         Map<String, RheaTip> tips, Map<String, List<RheaTip>> chartTips, Map<String, Area> areas) {
+        static final Decor NONE = new Decor(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
     }
 
     /** Two series of up to fourteen nonnegative values. */
@@ -211,11 +241,13 @@ public final class Rhea {
         private final Map<String, IconGlyph> icons = new HashMap<>();
         private final Map<String, RheaTip> tips = new HashMap<>();
         private final Map<String, List<RheaTip>> chartTips = new HashMap<>();
+        private final Map<String, Area> areas = new HashMap<>();
         private List<DialogInput> inputs = List.of();
         private Component submitLabel;
         private BiConsumer<Player, DialogResponseView> onSubmit;
         private String route;
         private Consumer<Player> reopen = this::show;
+        private boolean live;
 
         private DialogBuilder(RheaTemplate template, Component title, Component closeLabel) {
             this.template = Objects.requireNonNull(template);
@@ -233,6 +265,16 @@ public final class Rhea {
         public DialogBuilder route(String id, Consumer<Player> reopen) {
             route = Objects.requireNonNull(id);
             this.reopen = Objects.requireNonNull(reopen);
+            return this;
+        }
+
+        /**
+         * Keeps the page up to date while it is open: it is built again every second with what {@link #route} opens,
+         * and sent if anything on it changed. Pages with inputs and the forms of Bedrock players stay as they are,
+         * as a new one would discard what the player typed.
+         */
+        public DialogBuilder live() {
+            live = true;
             return this;
         }
 
@@ -288,6 +330,17 @@ public final class Rhea {
             template.icon(id);
             template.glyph(name);
             icons.put(id, new IconGlyph(name, Objects.requireNonNull(color)));
+            return this;
+        }
+
+        /**
+         * Paints an area of a map. Click and hover are bound to the same ID.
+         * @param id map and area, such as {@code war:12}
+         */
+        public DialogBuilder area(String id, Area look) {
+            template.area(id);
+            if (look.marker() != null) template.glyph(look.marker());
+            areas.put(id, look);
             return this;
         }
 
@@ -358,9 +411,30 @@ public final class Rhea {
                 if (fitted.putIfAbsent(entry.getKey(), lines) != null)
                     throw new IllegalArgumentException("Slot " + slot.id() + " has both text and lines");
             }
-            Rhea.this.enter(player, route, reopen);
+            boolean follows = live && inputs.isEmpty() && onSubmit == null;
+            Object content = follows ? content() : null;
+            if (updates.isUpdating(player)) {
+                if (updates.isUnchanged(player, content)) return;
+                RheaTrail.of(plugin, player).update(reopen);
+            } else {
+                Rhea.this.enter(player, route, reopen);
+            }
             Rhea.this.show(player, template, title, closeLabel, fitted, actions, hovers,
-                    new Decor(meters, charts, icons, tips, chartTips), new Form(inputs, submitLabel, onSubmit));
+                    new Decor(meters, charts, icons, tips, chartTips, areas), new Form(inputs, submitLabel, onSubmit));
+            if (follows) updates.follow(player, content, reopen);
+        }
+
+        /** Everything that can be seen on the page. */
+        private Object content() {
+            return List.of(template.id(), title, Map.copyOf(textSlots), Map.copyOf(lineSlots), Set.copyOf(actions.keySet()), Map.copyOf(hovers),
+                    Map.copyOf(meters), Map.copyOf(charts), Map.copyOf(icons), Map.copyOf(areas), cards(tips, RheaTip::content),
+                    cards(chartTips, cards -> cards.stream().map(RheaTip::content).toList()));
+        }
+
+        private static <T> Map<String, Object> cards(Map<String, T> cards, Function<T, Object> content) {
+            Map<String, Object> result = new HashMap<>();
+            cards.forEach((id, card) -> result.put(id, content.apply(card)));
+            return result;
         }
     }
 
@@ -525,11 +599,14 @@ public final class Rhea {
             actions = new HashMap<>(actions);
             actions.put(BACK, this::back);
         }
+        Map<String, Consumer<Player>> bound = actions;
         Key uiFont = Key.key(template.font());
         Map<String, HoverEvent<?>> cards = new HashMap<>();
         hovers.forEach((id, hover) -> cards.put(id, decor.tips().containsKey(id)
                 ? decor.tips().get(id).event(this, template) : RheaTip.text(this, template, hover)));
         Map<Integer, List<Component>> overlays = new HashMap<>();
+        for (RheaTemplate.AreaMap map : template.maps() == null ? List.<RheaTemplate.AreaMap>of() : template.maps())
+            areas(overlays, template, map, decor.areas(), (glyphs, action) -> interactive(glyphs, action, player, bound, cards));
         for (var entry : decor.meters().entrySet()) {
             RheaTemplate.Visual visual = template.visual(entry.getKey());
             Meter meter = entry.getValue();
@@ -646,6 +723,37 @@ public final class Rhea {
                         .build())
                 .type(type));
         player.showDialog(dialog);
+    }
+
+    /** Paints the areas of a map, puts markers on top and covers them with their click areas. */
+    static void areas(Map<Integer, List<Component>> overlays, RheaTemplate template, RheaTemplate.AreaMap map,
+                      Map<String, Area> looks, BiFunction<Component, String, Component> interactive) {
+        Key font = Key.key(template.namespace(), map.font());
+        List<RheaTemplate.Area> shown = map.areas().stream().filter(area -> looks.containsKey(map.id() + ":" + area.id())).toList();
+        for (RheaTemplate.Area area : shown) {
+            Area look = looks.get(map.id() + ":" + area.id());
+            for (RheaTemplate.Tile tile : area.tiles()) {
+                if (tile.fill() != null) place(overlays, template, tile.row(), tile.x(), Component.text(tile.fill(), look.color()).font(font), tile.width() + 1);
+                if (tile.stripe() != null && look.stripes() != null)
+                    place(overlays, template, tile.row(), tile.x(), Component.text(tile.stripe(), look.stripes()).font(font), tile.width() + 1);
+                if (tile.edge() != null && look.outline() != null)
+                    place(overlays, template, tile.row(), tile.x(), Component.text(tile.edge(), look.outline()).font(font), tile.width() + 1);
+            }
+        }
+        for (RheaTemplate.Area area : shown) {
+            Area look = looks.get(map.id() + ":" + area.id());
+            if (look.marker() == null || area.marker() == null) continue;
+            if (template.hasGlyph("marker")) marker(overlays, template, area.plate(), "marker", Area.PLATE);
+            marker(overlays, template, area.marker(), look.marker(), look.markerColor());
+        }
+        for (RheaTemplate.Area area : shown) for (RheaTemplate.Hit hit : area.hits())
+            place(overlays, template, map.row(), hit.x(), interactive.apply(Component.text(hit.text())
+                    .font(Key.key(template.namespace(), map.hitFont())), map.id() + ":" + area.id()), hit.width());
+    }
+
+    private static void marker(Map<Integer, List<Component>> overlays, RheaTemplate template, RheaTemplate.Icon place, String icon, TextColor color) {
+        place(overlays, template, place.row(), place.x(), Component.text(template.glyph(icon), color)
+                .font(Key.key(template.namespace(), place.font())), place.width() + 1);
     }
 
     /** A bar of the given width, built from glyphs of 1 to 32 pixels. */

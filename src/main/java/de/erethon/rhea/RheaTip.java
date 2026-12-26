@@ -3,6 +3,7 @@ package de.erethon.rhea;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.ItemLore;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
@@ -65,6 +66,11 @@ public final class RheaTip {
         if (!Double.isFinite(fraction)) throw new IllegalArgumentException("Meter fraction must be finite");
         rows.add(new Fill(Math.clamp(fraction, 0, 1), Objects.requireNonNull(color)));
         return this;
+    }
+
+    /** Everything that can be seen on the card, to compare it with another one. */
+    Object content() {
+        return Arrays.asList(title, List.copyOf(rows), icon, iconColor);
     }
 
     /** The card as plain text, for forms and vanilla tooltips. */

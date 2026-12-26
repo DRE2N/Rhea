@@ -64,12 +64,33 @@ for (const id of pages) {
       throw new Error(`${id}: ${item.id} has no texture`);
   }
 
+  const areas = new Set();
+  for (const map of page.maps) {
+    const chars = [map.font, map.hitFont].map(name => new Set(readJson(path.join(output, 'pack/assets', namespace, `font/${name}.json`)).providers
+      .flatMap(provider => {
+        if (provider.type === 'space') return Object.keys(provider.advances);
+        if (provider.ascent > provider.height) throw new Error(`${id}: map ${map.id} has an ascent above its height`);
+        if (!fs.existsSync(path.join(output, 'pack/assets', namespace, 'textures', provider.file.split(':')[1])))
+          throw new Error(`${id}: map ${map.id} has no texture`);
+        return [...provider.chars.join('')];
+      })));
+    for (const area of map.areas) {
+      areas.add(`${map.id}:${area.id}`);
+      if (!area.tiles.length || !area.hits.length) throw new Error(`${id}: area ${area.id} is empty`);
+      for (const tile of area.tiles) {
+        if (tile.row < 0 || tile.row >= page.rows.length || tile.x < 0 || tile.x + tile.width > page.width) throw new Error(`${id}: area ${area.id} is outside the page`);
+        for (const glyph of [tile.fill, tile.stripe, tile.edge]) if (glyph && !chars[0].has(glyph)) throw new Error(`${id}: area ${area.id} has a missing glyph`);
+      }
+      for (const hit of area.hits) if ([...hit.text].some(glyph => !chars[1].has(glyph))) throw new Error(`${id}: area ${area.id} has a missing click glyph`);
+    }
+  }
+
   for (const [type, ids] of [['action', page.actions], ['slot', page.slots.map(s => s.id)]]) {
-    const outlined = new Set(page.outline.filter(item => item.type === type).map(item => item.id));
+    const outlined = new Set(page.outline.filter(item => item.type === type || (type === 'action' && item.type === 'area')).map(item => item.id));
     for (const target of ids) if (!outlined.has(target)) throw new Error(`${id}: ${type} ${target} is missing in the outline`);
   }
 
-  const clickable = new Set(page.rows.flat().map(item => item.action));
+  const clickable = new Set([...page.rows.flat().map(item => item.action), ...areas]);
   for (const action of page.actions) {
     if (!clickable.has(action)) throw new Error(`${id}: action ${action} has no clickable glyph row`);
   }
