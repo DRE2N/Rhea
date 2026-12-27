@@ -206,8 +206,9 @@ try {
       // is placed on the same baseline, so padding, flex, and line height all count.
       const baseline = node => {
         const content = [...node.childNodes];
-        const probe = document.createElement('span');
-        const marker = document.createElement('i');
+        // No span: rules of the page for its labels would move the probe.
+        const probe = document.createElement('rhea-probe');
+        const marker = document.createElement('rhea-probe-end');
         marker.style.cssText = 'display:inline-block;width:0;height:0;margin:0;padding:0;border:0';
         probe.append('Hg', marker);
         node.replaceChildren(probe);
