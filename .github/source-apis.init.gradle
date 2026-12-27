@@ -1,0 +1,67 @@
+// The plugins depend on each other in circles, so the published snapshots of the others can be too old to compile against.
+// This packs the signatures of all checkouts into one JAR, read from their sources, and compiles against that first.
+// The Erethon-IDE repository does the same for local builds.
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.tasks.compile.JavaCompile
+
+gradle.allprojects { project ->
+    def sourceApis = project.providers.gradleProperty('sourceApis').orNull
+    if (sourceApis) {
+        project.afterEvaluate {
+            project.tasks.withType(JavaCompile).configureEach { compile ->
+                compile.classpath = project.files(sourceApis) + compile.classpath
+            }
+        }
+    }
+}
+
+gradle.rootProject { root ->
+    def classpathOutput = root.providers.gradleProperty('classpathOutput').orNull
+    if (classpathOutput) {
+        // Gradle keeps snapshots for a day, but the sources can need a newer Papyrus
+        root.allprojects { project ->
+            project.configurations.configureEach { resolutionStrategy.cacheChangingModulesFor(0, 'seconds') }
+        }
+        root.tasks.register('exportClasspath') {
+            // Creates the mapped server JAR in a fresh checkout
+            dependsOn root.provider { root.allprojects.collectMany { it.tasks.matching { it.name == 'paperweightUserdevSetup' } } }
+            doLast {
+                def libraries = root.allprojects.findAll { it.plugins.hasPlugin('java') }.collectMany { project ->
+                    // Other checkouts are read from source, so do not build them here.
+                    project.configurations.compileClasspath.incoming.artifactView {
+                        componentFilter { !(it instanceof ProjectComponentIdentifier) }
+                    }.files.files
+                }
+                new File(classpathOutput).setText(libraries*.absolutePath.unique().join('\n') + '\n', 'UTF-8')
+            }
+        }
+    }
+
+    def sourceRoot = root.providers.gradleProperty('sourceRoot').orNull
+    if (sourceRoot) {
+        root.repositories.mavenCentral()
+        def compiler = root.configurations.detachedConfiguration(root.dependencies.create('com.google.turbine:turbine:1.18.0'))
+        compiler.attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, root.objects.named(Usage, Usage.JAVA_RUNTIME))
+            attribute(TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE,
+                root.objects.named(TargetJvmEnvironment, TargetJvmEnvironment.STANDARD_JVM))
+        }
+        root.tasks.register('packSourceApis', JavaExec) { task ->
+            def output = root.providers.gradleProperty('packedApis').get()
+            def sources = root.fileTree(sourceRoot) {
+                include '*/src/main/java/**/*.java', '*/*/src/main/java/**/*.java'
+                exclude '**/package-info.java', '**/module-info.java', '*/testbots/**', '*/examples/**'
+            }
+            task.classpath = compiler
+            task.mainClass = 'com.google.turbine.main.Main'
+            task.doFirst {
+                def libraries = new File(output).parentFile.listFiles().findAll { it.name.endsWith('.classpath') }
+                    .collectMany { it.readLines('UTF-8') }.unique().findAll { it.endsWith('.jar') }
+                def arguments = new File(task.temporaryDir, 'arguments.txt')
+                arguments.setText((['--output', output, '--system', System.getProperty('java.home'), '--sources'] +
+                    sources.files*.absolutePath + ['--classpath'] + libraries).join('\n'), 'UTF-8')
+                task.args "@${arguments.absolutePath}"
+            }
+        }
+    }
+}

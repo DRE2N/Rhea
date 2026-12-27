@@ -93,6 +93,30 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/worldpainter.deb" "https://www.worldpainter.net/files/worldpainter_$VERSION.deb"
           sudo dpkg -x "$RUNNER_TEMP/worldpainter.deb" /
       - uses: gradle/actions/setup-gradle@v4
+      - name: Read the APIs of the other plugins from their sources
+        # These three do not use the other plugins
+        if: ${{ !contains(fromJSON('["Rhea", "Athena", "Penelope"]'), inputs.project) }}
+        run: |
+          # Private repositories cannot be read here. They do not depend on each other in circles, so their snapshots are enough.
+          for name in Aether Daedalus ErethonSkills Factions Hephaestus QuestsXL; do
+            [ -d "$name" ] || git clone --quiet --depth 1 "https://github.com/DRE2N/$name.git"
+          done
+          apis="$RUNNER_TEMP/source-apis"
+          init="$GITHUB_WORKSPACE/Rhea/.github/source-apis.init.gradle"
+          mkdir -p "$apis"
+          for name in */; do
+            name="${name%/}"
+            [ "$name" != Rhea ] || continue
+            chmod +x "$name/gradlew"
+            (cd "$name" && ./gradlew -q --no-configuration-cache -I "$init" -PclasspathOutput="$apis/$name.classpath" :exportClasspath) ||
+              echo "::warning::Could not read the libraries of $name."
+          done
+          chmod +x Rhea/gradlew
+          if (cd Rhea && ./gradlew -q --no-configuration-cache -I "$init" -PsourceRoot="$GITHUB_WORKSPACE" -PpackedApis="$apis/apis.jar" :packSourceApis); then
+            echo "SOURCE_APIS=--no-configuration-cache -I $init -PsourceApis=$apis/apis.jar" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Could not read the sources of all plugins. Compiling against the published snapshots."
+          fi
       - name: Build and test
         working-directory: ${{ inputs.project }}
         env:
@@ -101,7 +125,7 @@ jobs:
         run: |
           chmod +x ./gradlew
           # The restored Gradle cache can hold outdated Erethon snapshots for up to 24 hours
-          ./gradlew build --refresh-dependencies --continue ${{ inputs.arguments }}
+          ./gradlew build $SOURCE_APIS --refresh-dependencies --continue ${{ inputs.arguments }}
       - name: Keep the test reports
         if: failure()
         uses: actions/upload-artifact@v4
@@ -120,7 +144,7 @@ jobs:
             echo "::warning::Not published: the secrets ERETHON_MAVEN_USERNAME and ERETHON_MAVEN_PASSWORD are missing."
             exit 0
           fi
-          ./gradlew publishAllPublicationsToErethonRepository
+          ./gradlew $SOURCE_APIS publishAllPublicationsToErethonRepository
       - name: Update the development build
         if: inputs.release && env.PUSHED == 'true'
         uses: marvinpinto/action-automatic-releases@latest
