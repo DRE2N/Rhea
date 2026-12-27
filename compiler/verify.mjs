@@ -10,7 +10,7 @@ const expected = Number(process.argv[3] || 0);
 if (!pages.length || (expected && pages.length !== expected)) throw new Error(`Unexpected page count: ${pages.length}`);
 
 // Check page targets, live fonts, and the width of each glyph row.
-let glyphCount = 0;
+const artFonts = new Map();
 for (const id of pages) {
   const page = readJson(path.join(output, 'templates', `${id}.json`));
   const fontName = page.font.split(':')[1];
@@ -19,19 +19,7 @@ for (const id of pages) {
   if (!spacing || spacing['\uF014'] !== -0.5 || spacing['\uF015'] !== 0.5 ||
       spacing['\uF016'] !== -0.25 || spacing['\uF017'] !== 0.25)
     throw new Error(`${id}: fractional spacing glyphs are missing`);
-  const glyphs = new Map();
-  for (const provider of font.providers.filter(p => p.type === 'bitmap')) {
-    const char = provider.chars[0];
-    if (glyphs.has(char)) throw new Error(`${id}: duplicate glyph ${char}`);
-    const filename = path.join(output, 'pack/assets', namespace, 'textures', provider.file.split(':')[1]);
-    const png = PNG.sync.read(fs.readFileSync(filename));
-    if (png.height !== 9 * renderScale || png.width < 1 || png.width > 240 || png.width % renderScale !== 0)
-      throw new Error(`Invalid glyph image ${filename}: ${png.width}×${png.height}`);
-    if (!Array.from({length: png.height}, (_, y) => png.data[((y + 1) * png.width - 1) * 4 + 3]).some(alpha => alpha > 0))
-      throw new Error(`${filename}: Minecraft would trim the empty right edge`);
-    glyphs.set(char, png.width / renderScale);
-  }
-  glyphCount += glyphs.size;
+  const glyphs = artGlyphs(fontName, font);
   if (page.rows.length * 9 !== page.height) throw new Error(`${id}: row count mismatch`);
   if (new Set(page.actions).size !== page.actions.length || new Set(page.slots.map(s => s.id)).size !== page.slots.length)
     throw new Error(`${id}: duplicate targets`);
@@ -109,4 +97,29 @@ const pack = readJson(path.join(output, 'pack.mcmeta'));
 if (JSON.stringify(pack.pack.min_format) !== JSON.stringify(packVersion) ||
     JSON.stringify(pack.pack.max_format) !== JSON.stringify(packVersion))
   throw new Error('Pack format does not match the manifest');
+const glyphCount = [...artFonts.values()].reduce((sum, glyphs) => sum + glyphs.size, 0);
 console.log(`Verified ${pages.length} pages and ${glyphCount} glyphs`);
+
+// Widths of the glyphs on the sheets of a font, measured the way Minecraft does it.
+function artGlyphs(name, font) {
+  if (artFonts.has(name)) return artFonts.get(name);
+  const glyphs = new Map();
+  for (const provider of font.providers.filter(p => p.type === 'bitmap')) {
+    const filename = path.join(output, 'pack/assets', namespace, 'textures', provider.file.split(':')[1]);
+    const png = PNG.sync.read(fs.readFileSync(filename));
+    const rows = provider.chars.map(row => [...row]);
+    const cell = png.width / rows[0].length, cellHeight = 9 * renderScale;
+    if (rows.some(row => row.length !== rows[0].length) || png.height !== rows.length * cellHeight || cell > 240 || cell % renderScale !== 0)
+      throw new Error(`Invalid glyph sheet ${filename}: ${png.width}×${png.height}`);
+    for (const [y, row] of rows.entries()) for (const [x, char] of row.entries()) {
+      if (char === '\0') continue;
+      if (glyphs.has(char)) throw new Error(`${name}: duplicate glyph ${char}`);
+      const right = (x + 1) * cell - 1;
+      if (!Array.from({length: cellHeight}, (_, line) => png.data[((y * cellHeight + line) * png.width + right) * 4 + 3]).some(alpha => alpha > 0))
+        throw new Error(`${filename}: Minecraft would trim the empty right edge`);
+      glyphs.set(char, cell / renderScale);
+    }
+  }
+  artFonts.set(name, glyphs);
+  return glyphs;
+}

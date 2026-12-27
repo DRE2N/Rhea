@@ -41,6 +41,7 @@ const tooltipSize = manifest.tooltip?.size ?? 9;
 const BACKWARDS = {'\uF000': -1, '\uF009': -2, '\uF008': -4, '\uF007': -8, '\uF006': -16, '\uF005': -32, '\uF004': -64, '\uF003': -128, '\uF002': -256, '\uF001': -512};
 const iconColumns = 8;
 const iconPixels = 96;
+const sheetPixels = 1920;
 
 // The atlas has a 256px glyph limit. Keep a little room and convert that
 // limit back into dialog pixels before slicing the screenshot.
@@ -68,14 +69,13 @@ if (!Array.isArray(manifest.pages) || manifest.pages.length === 0) throw new Err
 fs.rmSync(output, {recursive: true, force: true});
 const pack = path.join(output, 'pack');
 const textureDir = path.join(pack, 'assets', namespace, 'textures', 'font');
-const artworkDir = path.join(textureDir, 'art');
+// Slices of all pages by content. They end up on shared sheets, never in the pack themselves.
+const artworkDir = path.join(output, 'slices');
 const fontDir = path.join(pack, 'assets', namespace, 'font');
 const templateDir = path.join(output, 'templates');
 const previewDir = path.join(output, 'previews');
-for (const dir of [artworkDir, fontDir, templateDir, previewDir]) fs.mkdirSync(dir, {recursive: true});
+for (const dir of [textureDir, artworkDir, fontDir, templateDir, previewDir]) fs.mkdirSync(dir, {recursive: true});
 
-// Texture glyphs are placed in the Private Use Area. Stable page order gives stable IDs.
-const pageProviders = new Map();
 const pageIds = new Set();
 const fontShifts = new Set();
 const slotFonts = new Map();
@@ -89,8 +89,10 @@ const freshPages = new Map();
 
 // Render each page with the same local-asset policy.
 const browser = await chromium.launch({headless: true});
+const iconImages = new Map();
+let context;
 try {
-  const context = await browser.newContext({viewport: {width: manifest.width, height: manifest.height}, deviceScaleFactor: renderScale * dialogScale});
+  context = await browser.newContext({viewport: {width: manifest.width, height: manifest.height}, deviceScaleFactor: renderScale * dialogScale});
   await context.route('**/*', route => {
     const url = route.request().url();
     if (url.startsWith('file://')) {
@@ -101,12 +103,9 @@ try {
     else route.abort();
   });
   const page = await context.newPage();
-  const icons = await renderIcons(context);
+  const icons = listIcons();
 
   for (const definition of manifest.pages) {
-    // Each page gets its own font so large projects can reuse the glyph range.
-    let nextCodepoint = 0xE000;
-    const providers = [];
     // Load page content and apply build-time labels and Markdown.
     const failedAssets = [];
     const onRequestFailed = request => failedAssets.push(`${request.url()}: ${request.failure()?.errorText || 'failed'}`);
@@ -130,12 +129,11 @@ try {
     if (fs.existsSync(cachedMeta)) {
       const meta = JSON.parse(fs.readFileSync(cachedMeta, 'utf8'));
       if (meta.key === cacheKey) {
-        for (const name of ['template.json', 'preview.png', 'font.json']) {
+        for (const name of ['template.json', 'preview.png']) {
           if (!fs.existsSync(path.join(cached, name))) throw new Error(`${id}: incomplete cached page`);
         }
         fs.copyFileSync(path.join(cached, 'template.json'), path.join(templateDir, `${id}.json`));
         fs.copyFileSync(path.join(cached, 'preview.png'), path.join(previewDir, `${id}.png`));
-        fs.copyFileSync(path.join(cached, 'font.json'), path.join(fontDir, `${fontId}_${id}.json`));
         fs.cpSync(path.join(cached, 'textures'), artworkDir, {recursive: true});
         for (const entry of meta.slotFonts) slotFonts.set(entry.key, {source: entry.source, size: entry.size});
         for (const shift of meta.fontShifts) fontShifts.add(shift);
@@ -332,7 +330,7 @@ try {
     const maps = [];
     const pageMaps = [];
     for (const map of geometry.maps) {
-      const {key, drawn} = await drawMap(context, id, map);
+      const {key, drawn} = await drawMap(id, map);
       pageMaps.push(key);
       const areas = drawn.areas.map(area => {
         const mark = size => {
@@ -414,9 +412,6 @@ try {
         const action = active.find(a => a.x <= start && a.x + a.width >= boundary);
         for (let x = start; x < boundary; x += maxGlyphWidth) {
           const end = Math.min(boundary, x + maxGlyphWidth);
-          if (nextCodepoint === 0xF000) nextCodepoint = 0xF018; // spacing glyphs use F000–F017
-          const codepoint = nextCodepoint++;
-          if (codepoint >= 0xF800) throw new Error('Too many glyphs for the reserved Private Use Area');
           const pixelWidth = (end - x) * renderScale;
           const piece = new PNG({width: pixelWidth, height: rowHeight * renderScale});
           // Copy this logical slice out of Chromium's scaled RGBA screenshot.
@@ -433,70 +428,31 @@ try {
           const texture = path.join(artworkDir, filename);
           if (!fs.existsSync(texture)) fs.writeFileSync(texture, PNG.sync.write(piece, {deflateLevel: 9}));
           pageTextures.add(filename);
-          // Seven-pixel ascent puts the nine-pixel strip on the dialog text baseline.
-          providers.push({type: 'bitmap', file: `${namespace}:font/art/${filename}`, ascent: 7, height: rowHeight,
-            chars: [String.fromCodePoint(codepoint)]});
-          segments.push({glyph: String.fromCodePoint(codepoint), action: action?.id || null});
+          // The glyph is only known once all pages are drawn, see writeArtFont.
+          segments.push({glyph: filename, action: action?.id || null});
         }
       }
       rows.push(segments);
     }
 
     fs.writeFileSync(path.join(templateDir, `${id}.json`), JSON.stringify({
-      id, namespace, font: `${namespace}:${fontId}_${id}`, width, height, rows, slots: geometry.slots,
+      id, namespace, font: `${namespace}:${fontId}_art`, width, height, rows, slots: geometry.slots,
       visuals: geometry.visuals, icons: geometry.icons, glyphs: Object.fromEntries(icons),
       tooltip: manifest.tooltip ? {size: tooltipSize, oversample: bodyFontOversample} : undefined,
       maps, actions: [...geometry.actions.map(a => a.id), ...maps.flatMap(map => map.areas.map(area => `${map.id}:${area.id}`))],
       outline: geometry.outline
     }));
-    pageProviders.set(id, providers);
     freshPages.set(id, {key: cacheKey, slotKeys: pageSlotKeys, shifts: pageShifts, textures: pageTextures,
       fillFonts: pageFillFonts, iconFonts: pageIconFonts, maps: pageMaps});
     console.log(`Compiled ${id}: ${rows.length} rows, ${geometry.actions.length} actions`);
   }
 
-  // Shared bitmap font and spacing providers
-  // The bitmap font adds one pixel of advance after each segment.
-  // Space-provider advances undo the one-pixel bitmap padding and place live text.
-  const spacing = {'\uF000': -1, '\uF001': -512, '\uF002': -256,
-    '\uF003': -128, '\uF004': -64, '\uF005': -32, '\uF006': -16,
-    '\uF007': -8, '\uF008': -4, '\uF009': -2, '\uF00A': 1,
-    '\uF00B': 2, '\uF00C': 4, '\uF00D': 8, '\uF00E': 16,
-    '\uF00F': 32, '\uF010': 64, '\uF011': 128, '\uF012': 256,
-    '\uF013': 512, '\uF014': -0.5, '\uF015': 0.5,
-    '\uF016': -0.25, '\uF017': 0.25};
-  // Reusable white shapes for vertical meters and bars are tinted by the runtime. Their fixed
-  // codepoints live above the ordinary page glyphs, so page edits cannot move them.
-  const shapeProviders = [];
-  const shape = (codepoint, logicalWidth, filledHeight, bottom = rowHeight) => {
-    const png = new PNG({width: logicalWidth * renderScale, height: rowHeight * renderScale});
-    for (let y = (bottom - filledHeight) * renderScale; y < bottom * renderScale; y++) {
-      for (let x = 0; x < png.width; x++) {
-        const offset = (y * png.width + x) * 4;
-        png.data.fill(255, offset, offset + 4);
-      }
-    }
-    const filename = `v_${codepoint.toString(16)}.png`;
-    fs.writeFileSync(path.join(textureDir, filename), PNG.sync.write(png));
-    shapeProviders.push({type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7, height: rowHeight,
-      chars: [String.fromCodePoint(codepoint)]});
-  };
-  for (let filled = 1; filled <= 9; filled++) {
-    shape(0xF80F + filled, 6, filled);
-    shape(0xF81F + filled, 4, filled);
-  }
-  for (const [id, providers] of pageProviders) {
-    fs.writeFileSync(path.join(fontDir, `${fontId}_${id}.json`), JSON.stringify({
-      providers: [{type: 'space', advances: spacing}, ...providers, ...shapeProviders]
-    }));
-  }
   for (const [id, meta] of freshPages) {
     const cached = path.join(cacheRoot, id);
     fs.rmSync(cached, {recursive: true, force: true});
     fs.mkdirSync(cached, {recursive: true});
     fs.copyFileSync(path.join(templateDir, `${id}.json`), path.join(cached, 'template.json'));
     fs.copyFileSync(path.join(previewDir, `${id}.png`), path.join(cached, 'preview.png'));
-    fs.copyFileSync(path.join(fontDir, `${fontId}_${id}.json`), path.join(cached, 'font.json'));
     fs.mkdirSync(path.join(cached, 'textures'));
     for (const name of meta.textures) fs.copyFileSync(path.join(artworkDir, name), path.join(cached, 'textures', name));
     fs.writeFileSync(path.join(cached, 'meta.json'), JSON.stringify({key: meta.key,
@@ -504,9 +460,11 @@ try {
       fillFonts: [...meta.fillFonts], iconFonts: [...meta.iconFonts], maps: meta.maps}));
   }
 
-  if (manifest.tooltip) writeTooltip(icons);
+  writeArtFont();
+
+  if (manifest.tooltip) await writeTooltip(icons);
   for (const name of fillFonts) writeFillFont(name);
-  for (const name of iconFonts) writeIconFont(name, icons);
+  for (const name of iconFonts) await writeIconFont(name, icons);
 
   // Legacy body font and fonts discovered from live slots
   if (manifest.bodyFont) {
@@ -569,61 +527,153 @@ function writeFont(name, providers) {
   fs.writeFileSync(path.join(fontDir, `${name}.json`), JSON.stringify({providers}));
 }
 
+// Minecraft keeps a lookup table of about 20 KB and an image of its own for every bitmap provider, no matter how few
+// glyphs it has. Glyphs therefore share sheets, one kind of sheet per width.
+function writeSheets(glyphs, folder, name) {
+  const byWidth = Map.groupBy(glyphs, ({png}) => png.width);
+  const providers = [];
+  for (const [cellWidth, group] of [...byWidth].sort((a, b) => a[0] - b[0])) {
+    const columns = Math.floor(sheetPixels / cellWidth), cellHeight = rowHeight * renderScale;
+    const perSheet = columns * Math.floor(sheetPixels / cellHeight);
+    for (let start = 0; start < group.length; start += perSheet) {
+      const cells = group.slice(start, start + perSheet);
+      const used = Math.min(columns, cells.length);
+      const sheet = new PNG({width: used * cellWidth, height: Math.ceil(cells.length / used) * cellHeight});
+      cells.forEach(({png}, index) => PNG.bitblt(png, sheet, 0, 0, cellWidth, cellHeight,
+        index % used * cellWidth, Math.floor(index / used) * cellHeight));
+      const filename = `${name}_${cellWidth}_${start / perSheet}.png`;
+      fs.writeFileSync(path.join(folder, filename), PNG.sync.write(sheet, {deflateLevel: 9}));
+      const chars = [];
+      for (let i = 0; i < cells.length; i += used)
+        chars.push(cells.slice(i, i + used).map(({glyph}) => glyph).join('') + '\0'.repeat(Math.max(0, i + used - cells.length)));
+      // Seven-pixel ascent puts the nine-pixel strip on the dialog text baseline.
+      providers.push({type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7, height: rowHeight, chars});
+    }
+  }
+  return providers;
+}
+
+// One font with the artwork of all pages, so that a slice they share is loaded once.
+function writeArtFont() {
+  const pages = [...pageIds].map(id => path.join(templateDir, `${id}.json`));
+  const templates = pages.map(file => JSON.parse(fs.readFileSync(file, 'utf8')));
+  const names = [...new Set(templates.flatMap(page => page.rows.flat().map(segment => segment.glyph)))].sort();
+  if (names.length > 0xFFFE) throw new Error('Too many different slices for one font');
+  const glyphs = new Map(names.map((name, index) => [name, String.fromCodePoint(0xF0000 + index)]));
+  for (const [index, page] of templates.entries()) {
+    for (const segment of page.rows.flat()) segment.glyph = glyphs.get(segment.glyph);
+    fs.writeFileSync(pages[index], JSON.stringify(page));
+  }
+  const slices = names.map(name => ({glyph: glyphs.get(name), png: PNG.sync.read(fs.readFileSync(path.join(artworkDir, name)))}));
+
+  // Reusable white shapes for vertical meters and bars are tinted by the runtime. Their fixed codepoints are apart
+  // from those of the slices, so page edits cannot move them.
+  const shapes = [];
+  const shape = (codepoint, logicalWidth, filledHeight) => {
+    const png = new PNG({width: logicalWidth * renderScale, height: rowHeight * renderScale});
+    png.data.fill(255, (rowHeight - filledHeight) * renderScale * png.width * 4);
+    shapes.push({glyph: String.fromCodePoint(codepoint), png});
+  };
+  for (let filled = 1; filled <= 9; filled++) {
+    shape(0xF80F + filled, 6, filled);
+    shape(0xF81F + filled, 4, filled);
+  }
+
+  // The bitmap font adds one pixel of advance after each segment.
+  // Space-provider advances undo the one-pixel bitmap padding and place live text.
+  const spacing = {'\uF000': -1, '\uF001': -512, '\uF002': -256,
+    '\uF003': -128, '\uF004': -64, '\uF005': -32, '\uF006': -16,
+    '\uF007': -8, '\uF008': -4, '\uF009': -2, '\uF00A': 1,
+    '\uF00B': 2, '\uF00C': 4, '\uF00D': 8, '\uF00E': 16,
+    '\uF00F': 32, '\uF010': 64, '\uF011': 128, '\uF012': 256,
+    '\uF013': 512, '\uF014': -0.5, '\uF015': 0.5,
+    '\uF016': -0.25, '\uF017': 0.25};
+  writeFont(`${fontId}_art`, [{type: 'space', advances: spacing},
+    ...writeSheets(slices, textureDir, 'art'), ...writeSheets(shapes, textureDir, 'shapes')]);
+  fs.rmSync(artworkDir, {recursive: true});
+}
+
 // White bars of 1, 2, 4 ... 32 pixels. Their image also covers the row above, so a bar can cross two rows.
 function writeFillFont(name) {
   const {size, offset} = placement(name);
-  writeFont(name, [1, 2, 4, 8, 16, 32].map((width, index) => {
-    const png = new PNG({width, height: 2 * rowHeight});
-    png.data.fill(255, (rowHeight + offset) * width * 4, (rowHeight + offset + size) * width * 4);
-    const filename = `${name}_${width}.png`;
-    fs.writeFileSync(path.join(textureDir, filename), PNG.sync.write(png));
-    return {type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7 + rowHeight, height: 2 * rowHeight,
-      chars: [String.fromCodePoint(0xF800 + index)]};
-  }));
+  const widths = [1, 2, 4, 8, 16, 32];
+  const png = new PNG({width: widths.length * 32, height: 2 * rowHeight});
+  for (const [index, width] of widths.entries()) for (let y = rowHeight + offset; y < rowHeight + offset + size; y++)
+    png.data.fill(255, (y * png.width + index * 32) * 4, (y * png.width + index * 32 + width) * 4);
+  const filename = `${name}.png`;
+  fs.writeFileSync(path.join(textureDir, filename), PNG.sync.write(png));
+  writeFont(name, [{type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7 + rowHeight, height: 2 * rowHeight,
+    chars: [String.fromCodePoint(...widths.map((_, index) => 0xF800 + index))]}]);
 }
 
-// All icons share one sheet. Cells are twice as tall as the icon, which leaves room for its position.
-async function renderIcons(context) {
-  const glyphs = new Map();
-  if (!manifest.icons) return glyphs;
+function iconFiles() {
   const folder = path.resolve(source, manifest.icons);
   if (!folder.startsWith(source + path.sep)) throw new Error('The icons folder must be inside the source folder');
   const files = fs.readdirSync(folder).filter(file => /\.(svg|png)$/i.test(file)).sort();
   if (!files.length) throw new Error('The icons folder has no SVG or PNG files');
-  const sheet = new PNG({width: iconColumns * iconPixels, height: Math.ceil(files.length / iconColumns) * iconPixels * 2});
-  const page = await context.newPage();
-  await page.setViewportSize({width: 100, height: 100});
-  await page.goto(pathToFileURL(path.resolve(source, manifest.pages[0].html || manifest.html || 'index.html')).href);
-  for (const [index, file] of files.entries()) {
-    const name = file.replace(/\.\w+$/, '');
-    if (!/^[a-z0-9_]+$/.test(name) || glyphs.has(name)) throw new Error(`Invalid or duplicate icon name: ${file}`);
-    const size = iconPixels / (renderScale * dialogScale);
-    await page.evaluate(async ({url, size}) => {
-      const image = new Image();
-      image.src = url;
-      image.style.cssText = `position:fixed;left:0;top:0;width:${size}px;height:${size}px;object-fit:contain`;
-      document.body.replaceChildren(image);
-      document.documentElement.style.background = document.body.style.background = 'transparent';
-      await image.decode();
-    }, {url: pathToFileURL(path.join(folder, file)).href, size});
-    const icon = PNG.sync.read(await page.screenshot({omitBackground: true, clip: {x: 0, y: 0, width: size, height: size}}));
-    if (icon.width !== iconPixels || icon.height !== iconPixels) throw new Error(`${file}: unexpected size ${icon.width}x${icon.height}`);
-    const left = index % iconColumns * iconPixels, top = Math.floor(index / iconColumns) * iconPixels * 2;
-    PNG.bitblt(icon, sheet, 0, 0, iconPixels, iconPixels, left, top);
-    // Minecraft trims empty columns, so an invisible pixel keeps every icon equally wide.
-    const guard = (top * sheet.width + left + iconPixels - 1) * 4 + 3;
-    if (sheet.data[guard] === 0) sheet.data[guard] = 1;
+  return files.map(file => path.join(folder, file));
+}
+
+function listIcons() {
+  const glyphs = new Map();
+  if (!manifest.icons) return glyphs;
+  for (const [index, file] of iconFiles().entries()) {
+    const name = path.basename(file).replace(/\.\w+$/, '');
+    if (!/^[a-z0-9_]+$/.test(name) || glyphs.has(name)) throw new Error(`Invalid or duplicate icon name: ${path.basename(file)}`);
     glyphs.set(name, String.fromCodePoint(0xE000 + index));
   }
-  await page.close();
-  fs.writeFileSync(path.join(textureDir, 'icons.png'), PNG.sync.write(sheet, {deflateLevel: 9}));
   return glyphs;
+}
+
+// All icons side by side. Every font has a sheet of its own, so large icons get fewer pixels per dialog pixel.
+function iconScale(size) { return Math.min(renderScale, Math.ceil(iconPixels / size)); }
+
+async function drawIcons(size) {
+  if (iconImages.has(size)) return iconImages.get(size);
+  const files = iconFiles(), pixels = size * iconScale(size), scale = renderScale * dialogScale;
+  const canvas = await context.newPage();
+  await canvas.setViewportSize({width: Math.ceil(iconColumns * pixels / scale), height: Math.ceil(Math.ceil(files.length / iconColumns) * pixels / scale)});
+  await canvas.goto(pathToFileURL(path.resolve(source, manifest.pages[0].html || manifest.html || 'index.html')).href);
+  await canvas.evaluate(async ({urls, size, columns}) => {
+    document.documentElement.style.background = document.body.style.background = 'transparent';
+    document.body.replaceChildren(...urls.map((url, index) => {
+      const image = new Image();
+      image.src = url;
+      image.style.cssText = `position:fixed;left:${index % columns * size}px;top:${Math.floor(index / columns) * size}px;width:${size}px;height:${size}px;object-fit:contain`;
+      return image;
+    }));
+    await Promise.all([...document.images].map(image => image.decode()));
+  }, {urls: files.map(file => pathToFileURL(file).href), size: pixels / scale, columns: iconColumns});
+  const image = PNG.sync.read(await canvas.screenshot({omitBackground: true}));
+  await canvas.close();
+  iconImages.set(size, image);
+  return image;
+}
+
+async function writeIconFont(name, icons, ascent = 7 - placement(name).offset) {
+  const {size} = placement(name);
+  const image = await drawIcons(size);
+  // A glyph must not start above its cell, so cells get room below the icon when it sits high.
+  const height = Math.max(size, ascent), pixels = size * iconScale(size), cell = height * iconScale(size);
+  const chars = [...icons.values()];
+  const sheet = new PNG({width: iconColumns * pixels, height: Math.ceil(chars.length / iconColumns) * cell});
+  for (const index of chars.keys()) {
+    const left = index % iconColumns * pixels, line = Math.floor(index / iconColumns);
+    PNG.bitblt(image, sheet, left, line * pixels, pixels, pixels, left, line * cell);
+    // Minecraft trims empty columns, so an invisible pixel keeps every icon equally wide.
+    const guard = (line * cell * sheet.width + left + pixels - 1) * 4 + 3;
+    if (sheet.data[guard] === 0) sheet.data[guard] = 1;
+  }
+  fs.writeFileSync(path.join(textureDir, `${name}.png`), PNG.sync.write(sheet, {deflateLevel: 9}));
+  const rows = [];
+  for (let i = 0; i < chars.length; i += iconColumns) rows.push(chars.slice(i, i + iconColumns).join('').padEnd(iconColumns, '\0'));
+  writeFont(name, [{type: 'bitmap', file: `${namespace}:font/${name}.png`, ascent, height, chars: rows}]);
 }
 
 // Draws the areas of a map as white glyphs that the plugin tints: one for the area, one for stripes and one for its outline.
 // Each is cut into glyph rows, so that markers can lie on top. The click areas are separate, because a glyph is always
 // clicked as a rectangle: strips of a few pixels that follow the border, all in the row above the map.
-async function drawMap(context, page, map) {
+async function drawMap(page, map) {
   const file = path.resolve(source, map.source || '');
   if (!file.startsWith(source + path.sep) || !file.endsWith('.json') || !fs.existsSync(file))
     throw new Error(`${page}: data-rhea-shapes of ${map.id} must be a .json file inside the source folder`);
@@ -657,7 +707,7 @@ async function drawMap(context, page, map) {
       <g id="edge" class="layer" clip-path="url(#clip)"><path fill="none" stroke="#fff" stroke-width="4.4" stroke-linejoin="round"/></g></svg>`);
   const scaleX = map.width / shapes.width * dialogScale, scaleY = map.height / shapes.height * dialogScale;
   const left = map.x * dialogScale, top = map.y * dialogScale;
-  const providers = [];
+  const pieces = [];
   let codepoint = 0xE000;
   const row = Math.floor((Math.round(top) - 4) / rowHeight);
   if (row < 0) throw new Error(`${page}: map ${map.id} needs a glyph row above it`);
@@ -695,10 +745,8 @@ async function drawMap(context, page, map) {
         if (!painted) continue;
         const guard = piece.width * 4 - 1;
         if (piece.data[guard] === 0) piece.data[guard] = 1;
-        const filename = `map_${key}_${codepoint.toString(16)}.png`;
-        fs.writeFileSync(path.join(textures, filename), PNG.sync.write(piece, {deflateLevel: 9}));
         tile[layer] = String.fromCodePoint(codepoint);
-        providers.push({type: 'bitmap', file: `${namespace}:font/${filename}`, ascent: 7, height: rowHeight, chars: [tile[layer]]});
+        pieces.push({glyph: tile[layer], png: piece});
         if (++codepoint === 0xF000) throw new Error(`${page}: map ${map.id} has too many areas`);
       }
       if (tile.fill || tile.edge) tiles.push(tile);
@@ -738,7 +786,7 @@ async function drawMap(context, page, map) {
   for (let index = 0; index < strips; index++) hitProviders.push({type: 'bitmap', file: `${namespace}:font/map_${key}_hits.png`,
     ascent: 7 - (Math.round(top) + index * strip - row * rowHeight), height: strip,
     chars: [String.fromCodePoint(...Array.from({length: 6}, (_, bit) => 0xE000 + index * 6 + bit))]});
-  fs.writeFileSync(path.join(folder, 'font.json'), JSON.stringify({providers}));
+  fs.writeFileSync(path.join(folder, 'font.json'), JSON.stringify({providers: writeSheets(pieces, textures, `map_${key}`)}));
   fs.writeFileSync(path.join(folder, 'hits.json'), JSON.stringify({providers: hitProviders}));
   fs.writeFileSync(path.join(folder, 'map.json'), JSON.stringify({row, areas}));
   restoreMap(key);
@@ -761,16 +809,8 @@ function backwards(pixels) {
   return result;
 }
 
-function writeIconFont(name, icons, ascent = 7 - placement(name).offset) {
-  const {size} = placement(name);
-  const chars = [...icons.values()];
-  const rows = [];
-  for (let i = 0; i < chars.length; i += iconColumns) rows.push(chars.slice(i, i + iconColumns).join('').padEnd(iconColumns, '\0'));
-  writeFont(name, [{type: 'bitmap', file: `${namespace}:font/icons.png`, ascent, height: size * 2, chars: rows}]);
-}
-
 // Hover cards are item tooltips with their own frame: "plain" for text and "card" with a title band.
-function writeTooltip(icons) {
+async function writeTooltip(icons) {
   const asset = (key, extension) => {
     const file = path.resolve(source, manifest.tooltip[key] || '');
     if (!file.startsWith(source + path.sep) || !file.toLowerCase().endsWith(extension) || !fs.existsSync(file))
@@ -797,7 +837,7 @@ function writeTooltip(icons) {
         {type: 'nine_slice', width: 100, height: 100, border: edge, stretch_inner: true}}}));
   }
   writeFillFont('tip_fill_4_p3');
-  if (icons.size) writeIconFont('tip_icons_11_m2', icons);
+  if (icons.size) await writeIconFont('tip_icons_11_m2', icons);
 }
 
 function pageKey(definition, htmlPath, markdownPath) {

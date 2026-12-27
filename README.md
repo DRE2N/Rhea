@@ -81,7 +81,7 @@ Put these inside a `#rhea-page`:
 
 - Horizontal meters may be up to nine pixels tall; vertical meters are six pixels wide. Bar charts need at least eight pixels per pair and a height divisible by nine. Put ordinary text slots beside them for labels and values.
 
-- Pages get separate bitmap fonts. The compiler caches each page beside the output directory; changing one page's HTML or Markdown does not rebuild other pages.
+- All pages share one bitmap font. Artwork that several pages have in common is stored once, on sheets that the client loads as a whole. The compiler caches each page beside the output directory; changing one page's HTML or Markdown does not rebuild other pages.
 
 ## Maps
 
