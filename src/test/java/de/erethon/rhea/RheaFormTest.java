@@ -5,13 +5,16 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerResourcePackStatusEvent.Status;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -19,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RheaFormTest {
     private static final Consumer<Player> CLICK = player -> { };
@@ -45,6 +49,25 @@ class RheaFormTest {
                                  Map<String, Component> hovers, List<RheaForm.Choice> choices) {
         return RheaForm.of(template, Component.text("Window"), Component.text("Close"), slots, bound, hovers, choices,
                 Map.of("stock", new Rhea.Meter(0.42, NamedTextColor.AQUA)), Map.of(), false);
+    }
+
+    private static Player withPack(Status status) {
+        UUID id = UUID.randomUUID();
+        return (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class}, (proxy, method, args) ->
+                switch (method.getName()) {
+                    case "getUniqueId" -> id;
+                    case "getResourcePackStatus" -> status;
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+    }
+
+    @Test
+    void replacesPaintedPagesOnlyWithoutTheResourcePack() {
+        assertTrue(RheaForm.wantedBy(withPack(Status.DECLINED)));
+        assertTrue(RheaForm.wantedBy(withPack(Status.FAILED_DOWNLOAD)));
+        assertFalse(RheaForm.wantedBy(withPack(Status.SUCCESSFULLY_LOADED)));
+        assertFalse(RheaForm.wantedBy(withPack(null)));
+        assertEquals("Bread · 70 in stock", plain(RheaForm.singleLine(Component.text("Bread").append(Component.text("\n70 in stock")))));
     }
 
     private static String plain(Component text) {

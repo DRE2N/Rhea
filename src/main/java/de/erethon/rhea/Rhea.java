@@ -271,7 +271,7 @@ public final class Rhea {
 
         /**
          * Keeps the page up to date while it is open: it is built again every second with what {@link #route} opens,
-         * and sent if anything on it changed. Pages with inputs and the forms of Bedrock players stay as they are,
+         * and sent if anything on it changed. Pages with inputs and native forms stay as they are,
          * as a new one would discard what the player typed.
          */
         public DialogBuilder live() {
@@ -395,7 +395,9 @@ public final class Rhea {
             if (RheaForm.wantedBy(player)) {
                 Map<String, Component> texts = RheaForm.join(lineSlots);
                 texts.putAll(textSlots);
-                Rhea.this.enter(player, route, reopen);
+                // A live page turns into a form if the resource pack is lost while it is open.
+                if (updates.isUpdating(player)) RheaTrail.of(plugin, player).update(reopen);
+                else Rhea.this.enter(player, route, reopen);
                 Rhea.this.showForm(player, template, title, closeLabel, texts, actions, hovers, choices, meters, charts,
                         new Form(inputs, submitLabel, onSubmit));
                 return;
@@ -549,19 +551,21 @@ public final class Rhea {
                 RheaForm.german(player)), form);
     }
 
-    /** Sends a page without artwork, which Geyser turns into a native Bedrock form. */
+    /** Sends a page without artwork. Geyser turns it into a native Bedrock form. */
     void sendForm(Player player, RheaForm page) {
         sendForm(player, page, Form.NONE);
     }
 
     private void sendForm(Player player, RheaForm page, Form form) {
+        boolean bedrock = RheaForm.bedrock(player);
         List<ActionButton> buttons = new ArrayList<>();
         if (form.onSubmit() != null) buttons.add(ActionButton.builder(form.submit()).action(submit(player, form)).build());
         for (RheaForm.Button button : page.buttons()) {
             ClickEvent click = button.link() != null ? button.link() : click(player, button.action() != null ? button.action()
                     : clicked -> sendForm(clicked, page.details(button, RheaForm.german(clicked),
                             back -> sendForm(back, page, form))));
-            buttons.add(ActionButton.builder(button.label()).action(DialogAction.staticAction(click)).build());
+            buttons.add(ActionButton.builder(bedrock ? button.label() : RheaForm.singleLine(button.label())).width(300)
+                    .action(DialogAction.staticAction(click)).build());
         }
         ActionButton close = closeButton(player, page.closeLabel(), 150);
         DialogType type = buttons.isEmpty() ? DialogType.notice(close) : DialogType.multiAction(buttons, close, 1);

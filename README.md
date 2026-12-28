@@ -110,6 +110,10 @@ Bedrock Edition cannot draw the painted pages. Players who join through Geyser a
 - Hover text gets its own page, and links inside live text become buttons.
 - A click closes the form. Show the page again if it should stay open.
 
+### Without the resource pack
+
+Java players get the same forms if they declined the server resource pack, or if it failed to load or is still loading. Rhea goes by the last status the client reported. If the server never sent a pack, Rhea assumes it is installed by hand and shows the painted pages.
+
 ## Erethon theme
 
 `theme/paint.py` paints the backdrops, panels, and buttons that the Erethon menus share. Other plugins do not need it. It needs Python with Pillow and NumPy. Run `python paint.py` from `theme` to repaint every menu, or name the ones you want, such as `python paint.py aergia hecate`. The images go straight into each plugin's `src/main/rhea/assets` folder.

@@ -9,6 +9,7 @@ import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerResourcePackStatusEvent.Status;
 import org.bukkit.plugin.Plugin;
 
 import java.util.AbstractMap;
@@ -28,7 +29,7 @@ import java.util.stream.Stream;
 
 /**
  * A page as plain text with buttons below. Bedrock players get it instead of the painted page, because their game has
- * neither the fonts the pages are painted with nor clickable text.
+ * neither the fonts the pages are painted with nor clickable text. So do players whose resource pack did not load.
  * @param body paragraphs in reading order
  */
 record RheaForm(Component title, Component closeLabel, List<Component> body, List<Button> buttons) {
@@ -67,8 +68,19 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
         }
     }
 
-    /** Whether the player plays Bedrock Edition. */
+    /** Whether the player cannot see painted pages. */
     static boolean wantedBy(Player player) {
+        return packMissing(player) || bedrock(player);
+    }
+
+    /** Without any status the server sent no pack. The player may have installed it by hand, so that does not count. */
+    private static boolean packMissing(Player player) {
+        Status status = player.getResourcePackStatus();
+        return status != null && status != Status.SUCCESSFULLY_LOADED;
+    }
+
+    /** Whether the player plays Bedrock Edition. */
+    static boolean bedrock(Player player) {
         UUID id = player.getUniqueId();
         if (id.getMostSignificantBits() == 0) return true;
         // Players who linked a Java account keep its ID. Every plugin bundles Rhea, so none has to depend on Floodgate.
@@ -250,6 +262,11 @@ record RheaForm(Component title, Component closeLabel, List<Component> body, Lis
         List<Button> all = new ArrayList<>(button.options());
         all.add(new Button(Component.text(german ? "Zurück" : "Back"), null, back, null));
         return new RheaForm(button.heading(), closeLabel, button.details() == null ? List.of() : List.of(clean(button.details())), all);
+    }
+
+    /** Buttons of Java Edition have a single line. */
+    static Component singleLine(Component label) {
+        return label.replaceText(config -> config.matchLiteral("\n").replacement(" · "));
     }
 
     Component text() {
