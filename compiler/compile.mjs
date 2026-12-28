@@ -846,9 +846,12 @@ function pageKey(definition, htmlPath, markdownPath) {
   digest.update(fs.readFileSync(fileURLToPath(import.meta.url)));
   digest.update(JSON.stringify({definition, namespace, fontId, width, height, dialogScale, renderScale,
     bodyFontSize, bodyFontOversample, packVersion, icons: manifest.icons, tooltip: manifest.tooltip}));
+  // A plugin project inside the UI folder is no part of the pages, and Gradle locks files in it while it runs.
+  const unrelated = (dir, name) => name.startsWith('.') || name === 'node_modules' || dir === output || dir === cacheRoot ||
+    ['build.gradle', 'build.gradle.kts'].some(file => fs.existsSync(path.join(dir, file)));
   const visit = dir => fs.readdirSync(dir, {withFileTypes: true}).flatMap(entry => {
     const file = path.join(dir, entry.name);
-    if (entry.isDirectory()) return visit(file);
+    if (entry.isDirectory()) return unrelated(file, entry.name) ? [] : visit(file);
     // Other pages' HTML and Markdown do not affect this page. Shared CSS,
     // fonts, and artwork do, and are included in the page fingerprint.
     if (file === path.join(source, 'rhea.json') ||
