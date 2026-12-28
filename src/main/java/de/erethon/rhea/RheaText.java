@@ -34,7 +34,8 @@ public final class RheaText {
         if (size < 1 || (oversample != 2 && oversample != 4))
             throw new IllegalArgumentException("Invalid body font size or oversample");
         try (fontResource) {
-            font = Font.createFont(Font.TRUETYPE_FONT, fontResource).deriveFont((float) size * oversample);
+            // Minecraft renders fonts at whole pixel sizes only.
+            font = Font.createFont(Font.TRUETYPE_FONT, fontResource).deriveFont((float) Math.round(size * oversample));
         } catch (Exception ex) {
             throw new IllegalArgumentException("Cannot read body font", ex);
         }
@@ -70,9 +71,11 @@ public final class RheaText {
 
     // Minecraft places every character on its own, without kerning or ligatures. Characters
     // missing from the font become its placeholder box, which is six pixels wide.
+    // Its hinted glyphs advance by whole font pixels. Unrounded advances add up over a row
+    // with several texts, and the client then centers that row a pixel off.
     private double advance(int codepoint) {
         return advances.computeIfAbsent(codepoint, key -> !font.canDisplay(key) ? MISSING_ADVANCE
-                : font.getStringBounds(Character.toString(key), metrics).getWidth() / oversample);
+                : Math.rint(font.getStringBounds(Character.toString(key), metrics).getWidth()) / oversample);
     }
 
     /** Wraps text into as many lines as needed. Styles and click events survive wrapping.

@@ -58,6 +58,22 @@ class RheaTextTest {
     }
 
     @Test
+    void measuresWholeFontPixelsLikeTheClient() throws IOException {
+        RheaText font = new RheaText(Files.newInputStream(Path.of("examples/simple/assets/AlegreyaSans-Regular.ttf")), 46 / 3f, 4);
+        RheaText rounded = new RheaText(Files.newInputStream(Path.of("examples/simple/assets/AlegreyaSans-Regular.ttf")), 15.25f, 4);
+
+        double sum = 0;
+        StringBuilder text = new StringBuilder();
+        for (int character = ' '; character < 0x7F; character++) {
+            double width = font.width(Character.toString(character), false);
+            assertEquals(rounded.width(Character.toString(character), false), width);
+            sum += width;
+            text.appendCodePoint(character);
+        }
+        assertEquals(sum, font.width(text.toString(), false));
+    }
+
+    @Test
     void placesAlignedBlocksByTheirLineCount() {
         var one = new RheaTemplate.Placement(2, "slot");
         var first = new RheaTemplate.Placement(1, "slot_shift_p3");
