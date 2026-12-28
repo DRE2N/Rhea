@@ -14,7 +14,7 @@ repositories {
 }
 
 dependencies {
-    implementation("de.erethon.rhea:Rhea:0.1.0-SNAPSHOT")
+    implementation("de.erethon.rhea:Rhea:0.2.0-SNAPSHOT")
 }
 ```
 ## Example
@@ -159,14 +159,37 @@ rhea.dialog(articlePage, Component.text("Journal"), Component.text("Close"))
 
 For a more custom layout: `new Rhea.SlotLine(component, measuredWidth)`.
 
-Text fields are native Minecraft inputs below the page. `submit` adds the button that reads them:
+## Input forms
+
+HTML form controls do not work in the game. Use native Minecraft inputs instead: they appear below the page, and `submit` adds the button that reads them.
 
 ```java
-rhea.dialog(page, Component.text("Rename"), Component.text("Close"))
-    .inputs(List.of(DialogInput.text("name", Component.text("Name")).build()))
-    .submit(Component.text("Save"), (player, response) -> rename(player, response.getText("name")))
-    .show(player);
+void edit(Player player, String name, Component error) {
+    rhea.dialog(page, Component.text("Edit character"), Component.text("Cancel"))
+        .slot("note", error != null ? error : Component.text("This is how others see you."))
+        .inputs(List.of(
+            DialogInput.text("name", Component.text("Name")).initial(name).maxLength(32).build(),
+            DialogInput.bool("public", Component.text("Show to everyone")).initial(true).build()))
+        .submit(Component.text("Save"), (clicked, response) -> {
+            String typed = response.getText("name");
+            if (typed == null || typed.isBlank()) {
+                edit(clicked, "", Component.text("Enter a name.", NamedTextColor.RED));
+                return;
+            }
+            save(clicked, typed.strip(), Boolean.TRUE.equals(response.getBoolean("public")));
+        })
+        .show(player);
+}
 ```
+
+- `DialogInput` is part of Paper and also has `singleOption` for a choice and `numberRange` for a slider. Read them with `getText` and `getFloat`.
+- The window closes before the callback runs. To report a mistake, open the page again with the message in a slot and the typed values as `initial`, as above.
+- Check every value on the server. A changed client can send anything, and a value can be `null`.
+- The inputs always sit below the page, so keep the page short enough to leave room for them.
+- Pages with inputs are not updated by `live()`, as that would discard what the player typed.
+- Bedrock players get the same inputs in their form.
+
+For a single question, `RheaPrompt.input` shows a title and text above the inputs.
 
 ## Icons, meter parts and hover cards
 
@@ -205,4 +228,4 @@ Inventory menus join in with `rhea.enter(player, "jewellery", this::open)` when 
 
 `RheaPrompt` shows notices, lists of choices, confirmations and text prompts. It wraps and pages long texts. Your plugin authors the pages it needs; `RheaPrompt.pages()` lists them, and the Javadoc names their slots and actions.
 
-Basic Javadocs are available [here](https://repo.erethon.de/javadoc/snapshots/de/erethon/rhea/Rhea/0.1.0-SNAPSHOT/raw/de/erethon/rhea/package-summary.html).
+Basic Javadocs are available [here](https://repo.erethon.de/javadoc/snapshots/de/erethon/rhea/Rhea/0.2.0-SNAPSHOT/raw/de/erethon/rhea/package-summary.html).

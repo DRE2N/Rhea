@@ -13,7 +13,7 @@ repositories {
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:26.3.build.205-stable")
-    implementation("de.erethon.rhea:Rhea:0.1.0-SNAPSHOT")
+    implementation("de.erethon.rhea:Rhea:0.2.0-SNAPSHOT")
 }
 
 java.toolchain.languageVersion.set(JavaLanguageVersion.of(25))

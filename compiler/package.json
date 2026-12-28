@@ -1,6 +1,6 @@
 {
   "name": "@erethon/rhea-compiler",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Compile HTML and CSS into Minecraft dialog glyphs and templates",
   "license": "MIT",
   "type": "module",

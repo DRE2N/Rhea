@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "de.erethon.rhea"
-version = "0.1.0-SNAPSHOT"
+version = "0.2.0-SNAPSHOT"
 
 repositories {
     mavenCentral()
