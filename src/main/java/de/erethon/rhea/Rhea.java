@@ -758,25 +758,28 @@ public final class Rhea {
                 overlays.computeIfAbsent(placement.row(), ignored -> new ArrayList<>()).add(overlay);
             }
         }
-        Component body = Component.empty().shadowColor(ShadowColor.none());
+        // Lists, as every append copies all children before it
+        Component step = Component.text(MINUS_ONE).font(uiFont);
+        List<Component> body = new ArrayList<>();
         for (int row = 0; row < template.rows().size(); row++) {
-            Component line = Component.empty();
+            List<Component> line = new ArrayList<>();
             // FocusableTextWidget measures its height by splitting at the widest
             // rendered line, not at the plain-message width. Give one line a
             // symmetric invisible margin so its measured width includes room
             // for transient advances before our negative spacing glyphs.
-            if (row == 0) line = line.append(Component.text(spaces(WIDTH_GUARD)).font(uiFont));
+            if (row == 0) line.add(Component.text(spaces(WIDTH_GUARD)).font(uiFont));
             for (RheaTemplate.Segment segment : template.rows().get(row)) {
                 Component piece = Component.text(segment.glyph(), NamedTextColor.WHITE).font(uiFont);
                 if (segment.action() != null) piece = interactive(piece, segment.action(), links, actions, cards);
-                line = line.append(piece).append(Component.text(MINUS_ONE).font(uiFont));
+                line.add(piece);
+                line.add(step);
             }
-            for (Component overlay : overlays.getOrDefault(row, List.of())) line = line.append(overlay);
-            if (row == 0) line = line.append(Component.text(spaces(WIDTH_GUARD)).font(uiFont));
-            body = body.append(line);
-            if (row + 1 < template.rows().size()) body = body.append(Component.newline());
+            line.addAll(overlays.getOrDefault(row, List.of()));
+            if (row == 0) line.add(Component.text(spaces(WIDTH_GUARD)).font(uiFont));
+            if (!line.isEmpty()) body.add(Component.empty().children(line));
+            if (row + 1 < template.rows().size()) body.add(Component.newline());
         }
-        Component bodyComponent = body;
+        Component bodyComponent = Component.empty().shadowColor(ShadowColor.none()).children(body);
         int buttonWidth = Math.min(120, Math.max(70, template.width() / 4));
         ActionButton close = closeButton(links, closeLabel, buttonWidth);
         DialogType type = form.onSubmit() == null ? DialogType.notice(close)

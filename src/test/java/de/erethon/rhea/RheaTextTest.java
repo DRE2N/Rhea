@@ -74,6 +74,25 @@ class RheaTextTest {
     }
 
     @Test
+    void breaksLongWordsWhereTheNextCharacterNoLongerFits() throws IOException {
+        RheaText font = font();
+        String word = "Wanderstiefelschnürsenkelverkäuferin\uD83D\uDE00…".repeat(4);
+        for (boolean bold : new boolean[]{false, true}) {
+            List<Rhea.SlotLine> lines = font.wrap(Component.text(word).decoration(TextDecoration.BOLD, bold), 60);
+            assertTrue(lines.size() > 4);
+            int offset = 0;
+            for (Rhea.SlotLine line : lines) {
+                String text = plain(line.content());
+                assertEquals(font.width(text, bold), line.width());
+                assertTrue(line.width() <= 60);
+                offset += text.length();
+                if (offset < word.length()) assertTrue(font.width(text + Character.toString(word.codePointAt(offset)), bold) > 60);
+            }
+            assertEquals(word, lines.stream().map(line -> plain(line.content())).reduce("", String::concat));
+        }
+    }
+
+    @Test
     void placesAlignedBlocksByTheirLineCount() {
         var one = new RheaTemplate.Placement(2, "slot");
         var first = new RheaTemplate.Placement(1, "slot_shift_p3");

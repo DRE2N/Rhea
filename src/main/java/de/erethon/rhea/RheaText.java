@@ -10,6 +10,7 @@ import java.awt.Font;
 import java.awt.font.FontRenderContext;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,6 +22,8 @@ public final class RheaText {
     private final Font font;
     private final int oversample;
     private final FontRenderContext metrics = new FontRenderContext(null, true, false);
+    /** Advances of the usual characters, NaN until measured. All of them are multiples of a quarter. */
+    private final float[] common = new float[0x250];
     private final Map<Integer, Double> advances = new ConcurrentHashMap<>();
 
     /**
@@ -40,6 +43,7 @@ public final class RheaText {
             throw new IllegalArgumentException("Cannot read body font", ex);
         }
         this.oversample = oversample;
+        Arrays.fill(common, Float.NaN);
     }
 
     /** Measures the usual characters once. The first measurement of all starts the font engine, which takes a while. */
@@ -65,8 +69,14 @@ public final class RheaText {
      * @return advance in dialog pixels
      */
     public double width(String value, boolean bold) {
-        double advance = value.codePoints().mapToDouble(this::advance).sum();
-        return Math.rint(advance * 4) / 4 + (bold ? value.codePointCount(0, value.length()) : 0);
+        double advance = 0;
+        int characters = 0;
+        for (int offset = 0; offset < value.length(); characters++) {
+            int codepoint = value.codePointAt(offset);
+            advance += advance(codepoint);
+            offset += Character.charCount(codepoint);
+        }
+        return Math.rint(advance * 4) / 4 + (bold ? characters : 0);
     }
 
     // Minecraft places every character on its own, without kerning or ligatures. Characters
@@ -74,8 +84,15 @@ public final class RheaText {
     // Its hinted glyphs advance by whole font pixels. Unrounded advances add up over a row
     // with several texts, and the client then centers that row a pixel off.
     private double advance(int codepoint) {
-        return advances.computeIfAbsent(codepoint, key -> !font.canDisplay(key) ? MISSING_ADVANCE
-                : Math.rint(font.getStringBounds(Character.toString(key), metrics).getWidth()) / oversample);
+        if (codepoint >= common.length) return advances.computeIfAbsent(codepoint, this::measure);
+        float advance = common[codepoint];
+        if (Float.isNaN(advance)) common[codepoint] = advance = (float) measure(codepoint);
+        return advance;
+    }
+
+    private double measure(int codepoint) {
+        return !font.canDisplay(codepoint) ? MISSING_ADVANCE
+                : Math.rint(font.getStringBounds(Character.toString(codepoint), metrics).getWidth()) / oversample;
     }
 
     /** Wraps text into as many lines as needed. Styles and click events survive wrapping.
@@ -106,7 +123,8 @@ public final class RheaText {
                 continue;
             }
             double wordWidth = width(token.value(), token.bold());
-            double spaceWidth = spaces.stream().mapToDouble(part -> width(part.value(), part.bold())).sum();
+            double spaceWidth = 0;
+            for (Token space : spaces) spaceWidth += width(space.value(), space.bold());
             if (current.width > 0 && current.width + spaceWidth + wordWidth > maxWidth) {
                 lines.add(current.result());
                 current = new Line();
@@ -123,23 +141,23 @@ public final class RheaText {
                 lines.add(current.result());
                 current = new Line();
             }
-            StringBuilder part = new StringBuilder();
+            int start = 0;
+            double partWidth = 0;
             for (int offset = 0; offset < token.value().length();) {
                 int codepoint = token.value().codePointAt(offset);
-                String character = new String(Character.toChars(codepoint));
-                double candidate = width(part + character, token.bold());
-                if (candidate > maxWidth && !part.isEmpty()) {
-                    current.add(token, part.toString(), width(part.toString(), token.bold()));
+                double characterWidth = advance(codepoint) + (token.bold() ? 1 : 0);
+                if (partWidth + characterWidth > maxWidth && start < offset) {
+                    current.add(token, token.value().substring(start, offset), partWidth);
                     lines.add(current.result());
                     current = new Line();
-                    part.setLength(0);
-                    candidate = width(character, token.bold());
+                    start = offset;
+                    partWidth = 0;
                 }
-                if (candidate > maxWidth) throw new IllegalArgumentException("Slot is too narrow for a character");
-                part.append(character);
+                if (characterWidth > maxWidth) throw new IllegalArgumentException("Slot is too narrow for a character");
+                partWidth += characterWidth;
                 offset += Character.charCount(codepoint);
             }
-            if (!part.isEmpty()) current.add(token, part.toString(), width(part.toString(), token.bold()));
+            current.add(token, token.value().substring(start), partWidth);
         }
         if (current.width > 0 || lines.isEmpty() || endedWithNewline) lines.add(current.result());
         return lines;
@@ -200,15 +218,15 @@ public final class RheaText {
     }
 
     private static final class Line {
-        private Component content = Component.empty();
+        private final List<Component> parts = new ArrayList<>();
         private double width;
         private boolean wrapped;
 
         void add(Token token, String value, double advance) {
-            content = content.append(token.fragment(value));
+            parts.add(token.fragment(value));
             width += advance;
         }
 
-        Rhea.SlotLine result() { return new Rhea.SlotLine(content, width, wrapped); }
+        Rhea.SlotLine result() { return new Rhea.SlotLine(Component.empty().children(parts), width, wrapped); }
     }
 }
