@@ -101,7 +101,7 @@ Call `live()` on a dialog to keep it up to date while it is open. Rhea opens its
 
 ## Bedrock players
 
-Bedrock Edition cannot draw the painted pages. Players who join through Geyser and Floodgate get the same page as a native form instead: the text in the order of the HTML, then a button for every bound action. Plugins need no extra code.
+Bedrock Edition cannot draw the painted pages. Players who join through Geyser and Floodgate get the same page as a native form instead: the text in the order of the HTML, then a button for every bound action. Plugins need no extra code. `Rhea.isPainted(player)` tells who sees the painted pages, for anything else you draw with the resource pack.
 
 - A button is named after the text inside its action. Give picture buttons a `data-rhea-alt`, or a hover text that starts with the name. Meters inside a button are left out.
 - Put `data-rhea-group` on a row so its label ends up on the buttons ("Hints: On") or in front of the value ("Level: 12").
