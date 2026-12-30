@@ -12,6 +12,7 @@ import org.bukkit.event.player.PlayerInputEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,12 +22,13 @@ import java.util.logging.Level;
 
 /**
  * Keeps open pages up to date. Every page is built again once a second, but only sent if something on it changed.
+ * Each player has their own tick within that second, so many open pages don't all fall on the same one.
  *
  * <p>The client reports the close button and Escape, and every click. What else can take a page away is noticed by
  * the player doing something that is impossible while a window is open.
  */
 final class RheaLive implements Listener {
-    private static final long TICKS = 20;
+    static final int TICKS = 20;
 
     /** @param view the window on the trail, which is another one as soon as the player leaves the page */
     private record Page(Object view, Object content, Consumer<Player> reopen) { }
@@ -34,6 +36,7 @@ final class RheaLive implements Listener {
     private final Plugin plugin;
     private final Map<UUID, Page> pages = new HashMap<>();
     private BukkitTask task;
+    private int tick;
     private boolean listening;
     /** The player whose page is being built again right now. */
     private UUID updating;
@@ -52,7 +55,7 @@ final class RheaLive implements Listener {
             listening = true;
             Bukkit.getPluginManager().registerEvents(this, plugin);
         }
-        if (task == null) task = Bukkit.getScheduler().runTaskTimer(plugin, this::update, TICKS, TICKS);
+        if (task == null) task = Bukkit.getScheduler().runTaskTimer(plugin, this::update, 1, 1);
     }
 
     /** Whether this page is only built to look for changes. */
@@ -67,31 +70,45 @@ final class RheaLive implements Listener {
         return page != null && page.content().equals(content);
     }
 
+    static boolean isDue(UUID id, int tick) {
+        return Math.floorMod(id.hashCode(), TICKS) == tick;
+    }
+
     private void update() {
-        for (UUID id : List.copyOf(pages.keySet())) {
-            Player player = Bukkit.getPlayer(id);
-            Page page = pages.get(id);
-            if (player == null || page.view() != RheaTrail.of(plugin, player).view()) {
-                pages.remove(id);
-                continue;
-            }
-            updating = id;
-            built = false;
-            try {
-                page.reopen().accept(player);
-            } catch (RuntimeException ex) {
-                built = false;
-                plugin.getLogger().log(Level.WARNING, "Could not update a page", ex);
-            } finally {
-                updating = null;
-            }
-            // The page may not be there for the player any more
-            if (!built) pages.remove(id);
+        tick = (tick + 1) % TICKS;
+        List<UUID> due = null;
+        for (UUID id : pages.keySet()) {
+            if (!isDue(id, tick)) continue;
+            if (due == null) due = new ArrayList<>();
+            due.add(id);
         }
+        if (due != null) due.forEach(this::updatePage);
         if (pages.isEmpty()) {
             task.cancel();
             task = null;
         }
+    }
+
+    private void updatePage(UUID id) {
+        Page page = pages.get(id);
+        if (page == null) return;
+        Player player = Bukkit.getPlayer(id);
+        if (player == null || page.view() != RheaTrail.of(plugin, player).view()) {
+            pages.remove(id);
+            return;
+        }
+        updating = id;
+        built = false;
+        try {
+            page.reopen().accept(player);
+        } catch (RuntimeException ex) {
+            built = false;
+            plugin.getLogger().log(Level.WARNING, "Could not update a page", ex);
+        } finally {
+            updating = null;
+        }
+        // The page may not be there for the player any more
+        if (!built) pages.remove(id);
     }
 
     private void leave(Player player) {

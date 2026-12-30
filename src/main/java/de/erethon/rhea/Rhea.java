@@ -419,6 +419,11 @@ public final class Rhea {
                         new Form(inputs, submitLabel, onSubmit));
                 return;
             }
+            boolean follows = live && inputs.isEmpty() && onSubmit == null;
+            Object content = follows ? content() : null;
+            boolean updating = updates.isUpdating(player);
+            // Most updates change nothing, so look before measuring and wrapping the text
+            if (updating && updates.isUnchanged(player, content)) return;
             Map<String, List<SlotLine>> fitted = new HashMap<>(lineSlots);
             for (var entry : textSlots.entrySet()) {
                 RheaTemplate.Slot slot = template.slot(entry.getKey());
@@ -431,14 +436,8 @@ public final class Rhea {
                 if (fitted.putIfAbsent(entry.getKey(), lines) != null)
                     throw new IllegalArgumentException("Slot " + slot.id() + " has both text and lines");
             }
-            boolean follows = live && inputs.isEmpty() && onSubmit == null;
-            Object content = follows ? content() : null;
-            if (updates.isUpdating(player)) {
-                if (updates.isUnchanged(player, content)) return;
-                RheaTrail.of(plugin, player).update(reopen);
-            } else {
-                Rhea.this.enter(player, route, reopen);
-            }
+            if (updating) RheaTrail.of(plugin, player).update(reopen);
+            else Rhea.this.enter(player, route, reopen);
             Rhea.this.show(player, template, title, closeLabel, fitted, actions, hovers,
                     new Decor(meters, charts, icons, tips, chartTips, areas), new Form(inputs, submitLabel, onSubmit));
             if (follows) updates.follow(player, content, reopen);
