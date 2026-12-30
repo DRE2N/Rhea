@@ -188,6 +188,14 @@ public final class Rhea {
     }
 
     /**
+     * Whether a player gets painted pages. Bedrock players and players without the resource pack get native forms.
+     * Useful for anything else that is drawn with the resource pack.
+     */
+    public static boolean isPainted(Player player) {
+        return !RheaForm.wantedBy(player);
+    }
+
+    /**
      * Leads back to the window the player came from, or closes the current one if it was opened directly.
      * Pages with an authored {@code back} action do this on their own.
      */
