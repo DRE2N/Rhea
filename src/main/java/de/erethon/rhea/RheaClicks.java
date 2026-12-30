@@ -24,8 +24,6 @@ import java.util.function.LongSupplier;
 final class RheaClicks {
     /** How long a click on a page may still be on its way after another page replaced it. */
     static final long GRACE_MILLIS = 10_000;
-    /** A second click on the same action this soon is a double click. */
-    static final long REPEAT_MILLIS = 500;
     /** Paper forgets the callbacks after twelve hours, and a page may stay open for long. */
     static final long REUSE_MILLIS = 6 * 60 * 60 * 1000;
 
@@ -87,12 +85,13 @@ final class RheaClicks {
         for (Page page : pages) if (page.left == OPEN) page.left = clock.getAsLong();
     }
 
-    /** The clicks of one page. Everything that leads to the same action shares a callback. */
+    /** The clicks of one page. Every clickable piece works once, until the page is shown again. */
     final class Page {
         private final UUID player;
         private final long created;
         private final List<Link> links = new ArrayList<>();
-        private final Map<String, Link> actions = new HashMap<>();
+        /** How many of the links this page uses. A bigger page before it may have left more. */
+        private int used;
         private final List<AtomicReference<?>> kept = new ArrayList<>();
         private long left = OPEN;
 
@@ -101,15 +100,10 @@ final class RheaClicks {
             this.created = created;
         }
 
-        /** @param id one callback is made for each ID */
-        ClickEvent click(String id, Consumer<Player> action) {
-            Link link = actions.get(id);
-            if (link == null) {
-                if (actions.size() == links.size()) links.add(new Link());
-                link = links.get(actions.size());
-                actions.put(id, link);
-                link.last = 0;
-            }
+        /** A click for one piece of the page. It runs the action once, so a second click while the first is still worked on does nothing. */
+        ClickEvent click(Consumer<Player> action) {
+            if (used == links.size()) links.add(new Link());
+            Link link = links.get(used++);
             link.action = action;
             return link.event;
         }
@@ -124,8 +118,8 @@ final class RheaClicks {
         UUID player() { return player; }
 
         private void release() {
-            actions.values().forEach(link -> link.action = null);
-            actions.clear();
+            links.forEach(link -> link.action = null);
+            used = 0;
             kept.forEach(reference -> reference.set(null));
             kept.clear();
         }
@@ -133,15 +127,12 @@ final class RheaClicks {
         private final class Link implements ClickCallback<Audience> {
             private final ClickEvent event = events.apply(this);
             private volatile Consumer<Player> action;
-            private volatile long last;
 
             @Override
             public void accept(Audience audience) {
                 Consumer<Player> action = this.action;
                 if (action == null || !(audience instanceof Player clicked) || !clicked.getUniqueId().equals(player)) return;
-                long now = clock.getAsLong();
-                if (now - last < REPEAT_MILLIS) return;
-                last = now;
+                this.action = null;
                 action.accept(clicked);
             }
         }

@@ -50,8 +50,6 @@ public final class Rhea {
             '\uF006', '\uF007', '\uF008', '\uF009', '\uF000'};
     /** Authored action that leads back. */
     static final String BACK = "back";
-    /** Stands for the native close button. No authored action has this name. */
-    private static final String CLOSE = "\0close";
     private static final int[] POSITIVE_WIDTHS = {512, 256, 128, 64, 32, 16, 8, 4, 2, 1};
     private static final char[] POSITIVE_GLYPHS = {'\uF013', '\uF012', '\uF011', '\uF010', '\uF00F',
             '\uF00E', '\uF00D', '\uF00C', '\uF00B', '\uF00A'};
@@ -585,7 +583,7 @@ public final class Rhea {
                     : clicked -> sendForm(clicked, page.details(button, RheaForm.german(clicked),
                             back -> sendForm(back, page, form)));
             ClickEvent click = button.link() != null ? button.link()
-                    : links.click("button:" + buttons.size(), clicked -> run(clicked, action));
+                    : links.click(clicked -> run(clicked, action));
             buttons.add(ActionButton.builder(bedrock ? button.label() : RheaForm.singleLine(button.label())).width(300)
                     .action(DialogAction.staticAction(click)).build());
         }
@@ -629,7 +627,7 @@ public final class Rhea {
     private ActionButton closeButton(RheaClicks.Page links, Component label, int width) {
         ActionButton.Builder button = ActionButton.builder(label).width(width);
         if (links == null) return button.build();
-        return button.action(DialogAction.staticAction(links.click(CLOSE, clicked -> Bukkit.getScheduler().runTask(plugin, () -> {
+        return button.action(DialogAction.staticAction(links.click(clicked -> Bukkit.getScheduler().runTask(plugin, () -> {
             RheaTrail.of(plugin, clicked).clear();
             clicked.closeDialog();
             clicks.close(clicked.getUniqueId());
@@ -864,7 +862,7 @@ public final class Rhea {
     private Component interactive(Component component, String action, RheaClicks.Page links,
                                   Map<String, Consumer<Player>> actions, Map<String, HoverEvent<?>> hovers) {
         Consumer<Player> callback = actions.get(action);
-        if (callback != null && links != null) component = component.clickEvent(links.click(action, clicked -> run(clicked, callback)));
+        if (callback != null && links != null) component = component.clickEvent(links.click(clicked -> run(clicked, callback)));
         HoverEvent<?> hover = hovers.get(action);
         if (hover != null) component = component.hoverEvent(hover);
         return component;

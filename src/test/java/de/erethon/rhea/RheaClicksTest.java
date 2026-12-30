@@ -15,7 +15,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 
 class RheaClicksTest {
     private final UUID id = UUID.randomUUID();
@@ -41,7 +40,7 @@ class RheaClicksTest {
     private List<ClickEvent> show(String name, String... actions) {
         RheaClicks.Page page = clicks.prepare(id);
         List<ClickEvent> events = new ArrayList<>();
-        for (String action : actions) events.add(page.click(action, clicked -> done.add(name + ":" + action)));
+        for (String action : actions) events.add(page.click(clicked -> done.add(name + ":" + action)));
         clicks.shown(page);
         return events;
     }
@@ -55,35 +54,56 @@ class RheaClicksTest {
     }
 
     @Test
-    void everythingWithTheSameActionSharesOneCallback() {
-        List<ClickEvent> page = show("a", "open", "open", "sell", "open");
-        assertEquals(2, callbacks.size());
-        assertSame(page.get(0), page.get(3));
-        click(page.get(1));
-        click(page.get(2));
-        assertEquals(List.of("a:open", "a:sell"), done);
-    }
-
-    @Test
-    void anOpenPageKeepsWorking() {
-        ClickEvent open = show("a", "open").getFirst();
-        for (int hour = 0; hour < 11; hour++) {
-            now += 60 * 60 * 1000;
-            click(open);
-        }
-        assertEquals(11, done.size());
-    }
-
-    @Test
-    void aDoubleClickCountsOnce() {
+    void aSecondClickOnTheSameSpotDoesNothing() {
         ClickEvent buy = show("a", "buy").getFirst();
         click(buy);
-        now += 200;
+        for (long wait : new long[]{0, 200, 600, 5_000, 60 * 60 * 1000}) {
+            now += wait;
+            click(buy);
+        }
+        assertEquals(List.of("a:buy"), done);
+    }
+
+    @Test
+    void everyPieceOfAButtonWorksOnce() {
+        List<ClickEvent> page = show("a", "open", "open", "sell");
+        assertEquals(3, callbacks.size());
+        for (int round = 0; round < 3; round++) {
+            page.forEach(this::click);
+            now += 1000;
+        }
+        assertEquals(List.of("a:open", "a:open", "a:sell"), done);
+    }
+
+    @Test
+    void aPageThatIsShownAgainCanBeClickedAgain() {
+        click(show("a", "buy").getFirst());
+        now += 600;
+        ClickEvent again = show("a", "buy").getFirst();
+        click(again);
+        click(again);
+        assertEquals(List.of("a:buy", "a:buy"), done);
+    }
+
+    @Test
+    void aCallbackThatWasUsedWorksAgainOnALaterPage() {
+        click(show("a", "buy").getFirst());
+        show("b", "buy");
+        now += RheaClicks.GRACE_MILLIS;
+        ClickEvent buy = show("c", "buy").getFirst();
+        assertEquals(2, callbacks.size());
         click(buy);
-        assertEquals(1, done.size());
-        now += 500;
+        now += 600;
         click(buy);
-        assertEquals(2, done.size());
+        assertEquals(List.of("a:buy", "c:buy"), done);
+    }
+
+    @Test
+    void aPageThatIsOpenForLongStillWorks() {
+        ClickEvent open = show("a", "open").getFirst();
+        now += 11 * 60 * 60 * 1000;
+        click(open);
+        assertEquals(List.of("a:open"), done);
     }
 
     @Test
@@ -127,7 +147,7 @@ class RheaClicksTest {
     @Test
     void aClosedPageForgetsItsActions() {
         RheaClicks.Page page = clicks.prepare(id);
-        ClickEvent open = page.click("open", clicked -> done.add("open"));
+        ClickEvent open = page.click(clicked -> done.add("open"));
         AtomicReference<String> kept = page.keep("form");
         clicks.shown(page);
         clicks.close(id);
@@ -149,7 +169,7 @@ class RheaClicksTest {
         ClickEvent open = show("a", "open").getFirst();
         now += 60_000;
         RheaClicks.Page broken = clicks.prepare(id);
-        ClickEvent never = broken.click("open", clicked -> done.add("broken"));
+        ClickEvent never = broken.click(clicked -> done.add("broken"));
         clicks.discard(broken);
         now += 60_000;
         click(open);
