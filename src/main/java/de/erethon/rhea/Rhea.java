@@ -18,6 +18,9 @@ import net.kyori.adventure.text.format.ShadowColor;
 import net.kyori.adventure.text.format.TextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.HashMap;
@@ -26,7 +29,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -45,6 +50,8 @@ public final class Rhea {
             '\uF006', '\uF007', '\uF008', '\uF009', '\uF000'};
     /** Authored action that leads back. */
     static final String BACK = "back";
+    /** Stands for the native close button. No authored action has this name. */
+    private static final String CLOSE = "\0close";
     private static final int[] POSITIVE_WIDTHS = {512, 256, 128, 64, 32, 16, 8, 4, 2, 1};
     private static final char[] POSITIVE_GLYPHS = {'\uF013', '\uF012', '\uF011', '\uF010', '\uF00F',
             '\uF00E', '\uF00D', '\uF00C', '\uF00B', '\uF00A'};
@@ -53,6 +60,8 @@ public final class Rhea {
     private final RheaText text;
     private final Map<String, RheaText> slotFonts = new ConcurrentHashMap<>();
     private final RheaLive updates;
+    private final RheaClicks clicks;
+    private boolean listening;
 
     /** Uses the plugin scheduler for click callbacks and the close button.
      * @param plugin owning plugin
@@ -67,6 +76,8 @@ public final class Rhea {
         this.plugin = Objects.requireNonNull(plugin);
         this.text = text;
         updates = new RheaLive(plugin);
+        clicks = new RheaClicks(callback -> ClickEvent.callback(callback, ClickCallback.Options.builder()
+                .uses(ClickCallback.UNLIMITED_USES).lifetime(ClickCallback.DEFAULT_LIFETIME).build()), System::currentTimeMillis);
     }
 
     /**
@@ -184,23 +195,29 @@ public final class Rhea {
      */
     public void back(Player player) {
         Consumer<Player> previous = RheaTrail.of(plugin, player).back(System.currentTimeMillis());
-        if (previous == null) player.closeDialog();
-        else previous.accept(player);
+        if (previous == null) {
+            player.closeDialog();
+            clicks.close(player.getUniqueId());
+        } else previous.accept(player);
     }
 
     /**
      * Creates a click event for a link inside live text. The page it opens leads back like one opened by an action.
+     * It works once, and the action stays in memory for twelve hours, so it should not hold on to much.
      * @param player the only player whose clicks count
      * @param action runs on the main thread
      */
     public ClickEvent click(Player player, Consumer<Player> action) {
+        UUID id = player.getUniqueId();
         return ClickEvent.callback(audience -> {
-            if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
-                Bukkit.getScheduler().runTask(plugin, () -> {
-                    RheaTrail.of(plugin, clicked).click(System.currentTimeMillis());
-                    action.accept(clicked);
-                });
-            }
+            if (audience instanceof Player clicked && clicked.getUniqueId().equals(id)) run(clicked, action);
+        });
+    }
+
+    private void run(Player clicked, Consumer<Player> action) {
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            RheaTrail.of(plugin, clicked).click(System.currentTimeMillis());
+            action.accept(clicked);
         });
     }
 
@@ -557,19 +574,25 @@ public final class Rhea {
     }
 
     private void sendForm(Player player, RheaForm page, Form form) {
+        open(player, links -> form(player, links, page, form));
+    }
+
+    private Dialog form(Player player, RheaClicks.Page links, RheaForm page, Form form) {
         boolean bedrock = RheaForm.bedrock(player);
         List<ActionButton> buttons = new ArrayList<>();
-        if (form.onSubmit() != null) buttons.add(ActionButton.builder(form.submit()).action(submit(player, form)).build());
+        if (form.onSubmit() != null) buttons.add(ActionButton.builder(form.submit()).action(submit(links, form)).build());
         for (RheaForm.Button button : page.buttons()) {
-            ClickEvent click = button.link() != null ? button.link() : click(player, button.action() != null ? button.action()
+            Consumer<Player> action = button.action() != null ? button.action()
                     : clicked -> sendForm(clicked, page.details(button, RheaForm.german(clicked),
-                            back -> sendForm(back, page, form))));
+                            back -> sendForm(back, page, form)));
+            ClickEvent click = button.link() != null ? button.link()
+                    : links.click("button:" + buttons.size(), clicked -> run(clicked, action));
             buttons.add(ActionButton.builder(bedrock ? button.label() : RheaForm.singleLine(button.label())).width(300)
                     .action(DialogAction.staticAction(click)).build());
         }
-        ActionButton close = closeButton(player, page.closeLabel(), 150);
+        ActionButton close = closeButton(links, page.closeLabel(), 150);
         DialogType type = buttons.isEmpty() ? DialogType.notice(close) : DialogType.multiAction(buttons, close, 1);
-        player.showDialog(Dialog.create(builder -> builder.empty()
+        return Dialog.create(builder -> builder.empty()
                 .base(DialogBase.builder(page.title())
                         .pause(false)
                         // With NONE, Geyser would show the old form again before the next one arrives.
@@ -577,28 +600,54 @@ public final class Rhea {
                         .body(page.body().isEmpty() ? List.of() : List.of(DialogBody.plainMessage(page.text(), 400)))
                         .inputs(form.inputs())
                         .build())
-                .type(type)));
+                .type(type));
     }
 
-    private ActionButton closeButton(Player player, Component label, int width) {
-        return ActionButton.builder(label).width(width)
-                .action(DialogAction.staticAction(ClickEvent.callback(audience -> {
-                    if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
-                        Bukkit.getScheduler().runTask(plugin, () -> {
-                            RheaTrail.of(plugin, clicked).clear();
-                            clicked.closeDialog();
-                        });
-                    }
-                }))).build();
+    /** Shows a dialog whose clicks work as long as it is open. */
+    private void open(Player player, Function<RheaClicks.Page, Dialog> dialog) {
+        if (!listening) {
+            listening = true;
+            Bukkit.getPluginManager().registerEvents(new Cleanup(clicks), plugin);
+        }
+        RheaClicks.Page links = clicks.prepare(player.getUniqueId());
+        try {
+            player.showDialog(dialog.apply(links));
+        } catch (RuntimeException ex) {
+            clicks.discard(links);
+            throw ex;
+        }
+        clicks.shown(links);
+        if (!player.isOnline()) clicks.quit(player.getUniqueId());
     }
 
-    private DialogAction submit(Player player, Form form) {
+    private record Cleanup(RheaClicks clicks) implements Listener {
+        @EventHandler
+        private void onQuit(PlayerQuitEvent event) {
+            clicks.quit(event.getPlayer().getUniqueId());
+        }
+    }
+
+    private ActionButton closeButton(RheaClicks.Page links, Component label, int width) {
+        ActionButton.Builder button = ActionButton.builder(label).width(width);
+        if (links == null) return button.build();
+        return button.action(DialogAction.staticAction(links.click(CLOSE, clicked -> Bukkit.getScheduler().runTask(plugin, () -> {
+            RheaTrail.of(plugin, clicked).clear();
+            clicked.closeDialog();
+            clicks.close(clicked.getUniqueId());
+        })))).build();
+    }
+
+    private DialogAction submit(RheaClicks.Page links, Form form) {
+        UUID id = links.player();
+        AtomicReference<BiConsumer<Player, DialogResponseView>> callback = links.keep(form.onSubmit());
         return DialogAction.customClick((response, audience) -> {
-            if (audience instanceof Player clicked && clicked.getUniqueId().equals(player.getUniqueId())) {
+            BiConsumer<Player, DialogResponseView> onSubmit = callback.get();
+            if (onSubmit != null && audience instanceof Player clicked && clicked.getUniqueId().equals(id)) {
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     clicked.closeDialog();
+                    clicks.close(id);
                     RheaTrail.of(plugin, clicked).click(System.currentTimeMillis());
-                    form.onSubmit().accept(clicked, response);
+                    onSubmit.accept(clicked, response);
                 });
             }
         }, ClickCallback.Options.builder().build());
@@ -608,11 +657,11 @@ public final class Rhea {
                      Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
                      Map<String, Component> hovers, Decor decor, Form form) {
         Objects.requireNonNull(player);
-        player.showDialog(paint(player, template, title, closeLabel, slots, actions, hovers, decor, form));
+        open(player, links -> paint(links, template, title, closeLabel, slots, actions, hovers, decor, form));
     }
 
-    /** @param player the only player whose clicks count, null for a dialog that nobody sees */
-    private Dialog paint(Player player, RheaTemplate template, Component title, Component closeLabel,
+    /** @param links the clicks of the page, null for a dialog that nobody sees */
+    private Dialog paint(RheaClicks.Page links, RheaTemplate template, Component title, Component closeLabel,
                          Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
                          Map<String, Component> hovers, Decor decor, Form form) {
         Objects.requireNonNull(template);
@@ -627,7 +676,7 @@ public final class Rhea {
                 ? decor.tips().get(id).event(this, template) : RheaTip.text(this, template, hover)));
         Map<Integer, List<Component>> overlays = new HashMap<>();
         for (RheaTemplate.AreaMap map : template.maps() == null ? List.<RheaTemplate.AreaMap>of() : template.maps())
-            areas(overlays, template, map, decor.areas(), (glyphs, action) -> interactive(glyphs, action, player, bound, cards));
+            areas(overlays, template, map, decor.areas(), (glyphs, action) -> interactive(glyphs, action, links, bound, cards));
         for (var entry : decor.meters().entrySet()) {
             RheaTemplate.Visual visual = template.visual(entry.getKey());
             Meter meter = entry.getValue();
@@ -637,7 +686,7 @@ public final class Rhea {
                     int pixels = (int) Math.round(visual.width() * span.to()) - start;
                     if (pixels <= 0) continue;
                     Component fill = fill(template, visual.font(), pixels, span.color());
-                    if (visual.action() != null) fill = interactive(fill, visual.action(), player, actions, cards);
+                    if (visual.action() != null) fill = interactive(fill, visual.action(), links, actions, cards);
                     place(overlays, template, visual.row(), visual.x() + start, fill, pixels);
                 }
             } else if ("vertical".equals(visual.kind())) {
@@ -683,7 +732,7 @@ public final class Rhea {
             RheaTemplate.Icon icon = template.icon(entry.getKey());
             Component glyph = Component.text(template.glyph(entry.getValue().name()), entry.getValue().color())
                     .font(Key.key(template.namespace(), icon.font()));
-            if (icon.action() != null) glyph = interactive(glyph, icon.action(), player, actions, cards);
+            if (icon.action() != null) glyph = interactive(glyph, icon.action(), links, actions, cards);
             // Bitmap glyphs advance one pixel more than their width.
             place(overlays, template, icon.row(), icon.x(), glyph, icon.width() + 1);
         }
@@ -698,7 +747,7 @@ public final class Rhea {
                 SlotLine slotLine = entry.getValue().get(i);
                 if (slotLine.width() > slot.width()) throw new IllegalArgumentException("Slot line exceeds width of " + slot.id());
                 Component content = slotLine.content().font(Key.key(template.namespace(), placement.font()));
-                if (slot.action() != null) content = interactive(content, slot.action(), player, actions, cards);
+                if (slot.action() != null) content = interactive(content, slot.action(), links, actions, cards);
                 double offset = switch (slot.align() == null ? "left" : slot.align()) {
                     case "center" -> Math.floor((slot.width() - slotLine.width()) * 2) / 4;
                     case "right" -> slot.width() - slotLine.width();
@@ -720,7 +769,7 @@ public final class Rhea {
             if (row == 0) line = line.append(Component.text(spaces(WIDTH_GUARD)).font(uiFont));
             for (RheaTemplate.Segment segment : template.rows().get(row)) {
                 Component piece = Component.text(segment.glyph(), NamedTextColor.WHITE).font(uiFont);
-                if (segment.action() != null) piece = interactive(piece, segment.action(), player, actions, cards);
+                if (segment.action() != null) piece = interactive(piece, segment.action(), links, actions, cards);
                 line = line.append(piece).append(Component.text(MINUS_ONE).font(uiFont));
             }
             for (Component overlay : overlays.getOrDefault(row, List.of())) line = line.append(overlay);
@@ -730,10 +779,10 @@ public final class Rhea {
         }
         Component bodyComponent = body;
         int buttonWidth = Math.min(120, Math.max(70, template.width() / 4));
-        ActionButton close = closeButton(player, closeLabel, buttonWidth);
+        ActionButton close = closeButton(links, closeLabel, buttonWidth);
         DialogType type = form.onSubmit() == null ? DialogType.notice(close)
                 : DialogType.confirmation(ActionButton.builder(form.submit()).width(buttonWidth)
-                        .action(submit(player, form)).build(), close);
+                        .action(submit(links, form)).build(), close);
         return Dialog.create(builder -> builder.empty()
                 .base(DialogBase.builder(title)
                         .pause(false)
@@ -810,10 +859,10 @@ public final class Rhea {
         overlays.computeIfAbsent(row, ignored -> new ArrayList<>()).add(fill);
     }
 
-    private Component interactive(Component component, String action, Player player,
+    private Component interactive(Component component, String action, RheaClicks.Page links,
                                   Map<String, Consumer<Player>> actions, Map<String, HoverEvent<?>> hovers) {
         Consumer<Player> callback = actions.get(action);
-        if (callback != null) component = component.clickEvent(click(player, callback));
+        if (callback != null && links != null) component = component.clickEvent(links.click(action, clicked -> run(clicked, callback)));
         HoverEvent<?> hover = hovers.get(action);
         if (hover != null) component = component.hoverEvent(hover);
         return component;
