@@ -108,8 +108,9 @@ function artGlyphs(name, font) {
     const filename = path.join(output, 'pack/assets', namespace, 'textures', provider.file.split(':')[1]);
     const png = PNG.sync.read(fs.readFileSync(filename));
     const rows = provider.chars.map(row => [...row]);
-    const cell = png.width / rows[0].length, cellHeight = 9 * renderScale;
-    if (rows.some(row => row.length !== rows[0].length) || png.height !== rows.length * cellHeight || cell > 240 || cell % renderScale !== 0)
+    // Soft artwork has fewer pixels per dialog pixel, so its cells are lower than 9 × renderScale.
+    const cell = png.width / rows[0].length, cellHeight = png.height / rows.length, scale = cellHeight / 9;
+    if (rows.some(row => row.length !== rows[0].length) || !Number.isInteger(scale) || renderScale % scale !== 0 || cell > 240 || cell % scale !== 0)
       throw new Error(`Invalid glyph sheet ${filename}: ${png.width}×${png.height}`);
     for (const [y, row] of rows.entries()) for (const [x, char] of row.entries()) {
       if (char === '\0') continue;
@@ -117,7 +118,7 @@ function artGlyphs(name, font) {
       const right = (x + 1) * cell - 1;
       if (!Array.from({length: cellHeight}, (_, line) => png.data[((y * cellHeight + line) * png.width + right) * 4 + 3]).some(alpha => alpha > 0))
         throw new Error(`${filename}: Minecraft would trim the empty right edge`);
-      glyphs.set(char, cell / renderScale);
+      glyphs.set(char, cell / scale);
     }
   }
   artFonts.set(name, glyphs);

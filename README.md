@@ -77,6 +77,8 @@ Put these inside a `#rhea-page`:
 
 - `renderScale` (1–6) controls sharpness and pack size. 
 
+- Flat parts of the artwork, such as panels and plain backgrounds, are stored at a lower resolution when that changes no pixel by more than `artTolerance` of 255 colour steps. The default is 3, which the eye cannot tell apart and which saves a large part of the pack. `"artTolerance": 0` only shrinks what stays exactly the same.
+
 - The canvas can be up to 1000×720. Its height must be divisible by 9 (Minecraft text line height). A page can set its own `width` and `height` in `rhea.json`.
 
 - Horizontal meters may be up to nine pixels tall; vertical meters are six pixels wide. Bar charts need at least eight pixels per pair and a height divisible by nine. Put ordinary text slots beside them for labels and values.

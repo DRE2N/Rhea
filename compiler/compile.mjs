@@ -37,6 +37,8 @@ const bodyFontSize = manifest.bodyFontSize ?? 16;
 const bodyFontOversample = manifest.bodyFontOversample ?? 4;
 const packVersion = manifest.packVersion ?? [97, 1];
 const tooltipSize = manifest.tooltip?.size ?? 9;
+// How far a colour value (0–255) of soft artwork may move when it is stored with fewer pixels. 0 keeps every pixel.
+const artTolerance = manifest.artTolerance ?? 3;
 // The same spacing glyphs as in the page fonts.
 const BACKWARDS = {'\uF000': -1, '\uF009': -2, '\uF008': -4, '\uF007': -8, '\uF006': -16, '\uF005': -32, '\uF004': -64, '\uF003': -128, '\uF002': -256, '\uF001': -512};
 const iconColumns = 8;
@@ -50,9 +52,10 @@ if (!/^[a-z0-9_.-]+$/.test(namespace) || !/^[a-z0-9_.-]+$/.test(fontId) ||
     !Number.isInteger(renderScale) || renderScale < 1 || renderScale > 6 ||
     !Number.isInteger(bodyFontSize) || bodyFontSize < 12 || bodyFontSize > 24 ||
     ![2, 4].includes(bodyFontOversample) ||
+    typeof artTolerance !== 'number' || !(artTolerance >= 0 && artTolerance <= 16) ||
     !Array.isArray(packVersion) || packVersion.length !== 2 ||
     !packVersion.every(value => Number.isInteger(value) && value >= 0)) {
-  throw new Error('Invalid namespace, font size, or renderScale');
+  throw new Error('Invalid namespace, font size, renderScale, or artTolerance');
 }
 function useCanvas(definition) {
   pageWidth = definition.width ?? manifest.width;
@@ -531,18 +534,21 @@ function writeFont(name, providers) {
 // Minecraft keeps a lookup table of about 20 KB and an image of its own for every bitmap provider, no matter how few
 // glyphs it has. Glyphs therefore share sheets, one kind of sheet per width.
 function writeSheets(glyphs, folder, name) {
-  const byWidth = Map.groupBy(glyphs, ({png}) => png.width);
+  // Glyphs with fewer pixels per dialog pixel have lower cells, see shrink. A provider stretches them to the same row.
+  const bySize = Map.groupBy(glyphs, ({png}) => png.height * 1000 + png.width);
   const providers = [];
-  for (const [cellWidth, group] of [...byWidth].sort((a, b) => a[0] - b[0])) {
-    const columns = Math.floor(sheetPixels / cellWidth), cellHeight = rowHeight * renderScale;
+  for (const group of [...bySize].sort((a, b) => Math.floor(b[0] / 1000) - Math.floor(a[0] / 1000) || a[0] - b[0]).map(entry => entry[1])) {
+    const cellWidth = group[0].png.width, cellHeight = group[0].png.height;
+    const columns = Math.floor(sheetPixels / cellWidth);
     const perSheet = columns * Math.floor(sheetPixels / cellHeight);
+    const size = cellHeight === rowHeight * renderScale ? cellWidth : `${cellWidth}x${cellHeight}`;
     for (let start = 0; start < group.length; start += perSheet) {
       const cells = group.slice(start, start + perSheet);
       const used = Math.min(columns, cells.length);
       const sheet = new PNG({width: used * cellWidth, height: Math.ceil(cells.length / used) * cellHeight});
       cells.forEach(({png}, index) => PNG.bitblt(png, sheet, 0, 0, cellWidth, cellHeight,
         index % used * cellWidth, Math.floor(index / used) * cellHeight));
-      const filename = `${name}_${cellWidth}_${start / perSheet}.png`;
+      const filename = `${name}_${size}_${start / perSheet}.png`;
       fs.writeFileSync(path.join(folder, filename), PNG.sync.write(sheet, {deflateLevel: 9}));
       const chars = [];
       for (let i = 0; i < cells.length; i += used)
@@ -552,6 +558,47 @@ function writeSheets(glyphs, folder, name) {
     }
   }
   return providers;
+}
+
+// Backgrounds, gradients and enlarged pictures have no detail at full scale. Such a slice is stored with fewer pixels,
+// and Minecraft stretches it over the same row. A slice only shrinks if no colour value moves by more than artTolerance,
+// so frames, icons and sharp edges keep every pixel. The client holds all sheets in memory, not only the download.
+function shrink(png) {
+  if (!artTolerance) return png;
+  for (let factor = renderScale; factor > 1; factor--) {
+    if (renderScale % factor) continue;
+    const small = shrunk(png, factor);
+    if (small) return small;
+  }
+  return png;
+}
+
+function shrunk(png, factor) {
+  const width = png.width / factor, height = png.height / factor, from = png.data;
+  if (!Number.isInteger(width) || !Number.isInteger(height)) return null;
+  const small = new PNG({width, height}), to = small.data, area = factor * factor;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    // Colours are averaged and compared as they are drawn, weighted by their opacity.
+    let red = 0, green = 0, blue = 0, alpha = 0;
+    for (let py = 0; py < factor; py++) for (let px = 0; px < factor; px++) {
+      const at = ((y * factor + py) * png.width + x * factor + px) * 4, a = from[at + 3];
+      red += from[at] * a; green += from[at + 1] * a; blue += from[at + 2] * a; alpha += a;
+    }
+    const at = (y * width + x) * 4, a = Math.round(alpha / area);
+    to[at] = alpha ? Math.round(red / alpha) : 0;
+    to[at + 1] = alpha ? Math.round(green / alpha) : 0;
+    to[at + 2] = alpha ? Math.round(blue / alpha) : 0;
+    to[at + 3] = a;
+    for (let py = 0; py < factor; py++) for (let px = 0; px < factor; px++) {
+      const old = ((y * factor + py) * png.width + x * factor + px) * 4, b = from[old + 3];
+      if (Math.abs(b - a) > artTolerance) return null;
+      for (let channel = 0; channel < 3; channel++)
+        if (Math.abs(from[old + channel] * b - to[at + channel] * a) > artTolerance * 255) return null;
+    }
+  }
+  // The invisible pixel that keeps the full width, see the slicing above.
+  if (to[to.length - 1] === 0) to[to.length - 1] = 1;
+  return small;
 }
 
 // One font with the artwork of all pages, so that a slice they share is loaded once.
@@ -565,7 +612,10 @@ function writeArtFont() {
     for (const segment of page.rows.flat()) segment.glyph = glyphs.get(segment.glyph);
     fs.writeFileSync(pages[index], JSON.stringify(page));
   }
-  const slices = names.map(name => ({glyph: glyphs.get(name), png: PNG.sync.read(fs.readFileSync(path.join(artworkDir, name)))}));
+  const slices = names.map(name => ({glyph: glyphs.get(name), png: shrink(PNG.sync.read(fs.readFileSync(path.join(artworkDir, name))))}));
+  const stored = slices.reduce((sum, {png}) => sum + png.width * png.height, 0);
+  const drawn = slices.reduce((sum, {png}) => sum + png.width * png.height * (rowHeight * renderScale / png.height) ** 2, 0);
+  if (drawn) console.log(`Artwork: ${slices.length} slices, ${Math.round(100 - 100 * stored / drawn)}% of their pixels saved`);
 
   // Reusable white shapes for vertical meters and bars are tinted by the runtime. Their fixed codepoints are apart
   // from those of the slices, so page edits cannot move them.
