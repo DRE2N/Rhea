@@ -101,6 +101,19 @@ Put the map last in the page, because Bedrock players get its areas as a list of
 
 Call `live()` on a dialog to keep it up to date while it is open. Rhea opens its `route` again every second and only sends the page if something on it changed, so no refresh button is needed. Show countdowns in minutes, not in seconds. Pages with inputs and Bedrock forms stay as they are.
 
+## Pages on the quick actions key
+
+The client can open a dialog on its own, for example with the quick actions key (G). It gets that dialog before it joins, so the page cannot belong to a player. `standalone` builds one where every click sends an event:
+
+```java
+Dialog dialog = rhea.dialog(page, Component.text("Menu"), Component.text("Close"))
+    .standalone(true, action -> ClickEvent.custom(Key.key("example", "menu"), BinaryTagHolder.binaryTagHolder("{action:\"" + action + "\"}")));
+```
+
+Put it in the dialog registry and in the tag `minecraft:quick_actions`. If it is the only one in the tag, the key opens it directly. In `PlayerCustomClickEvent`, call `rhea.follow(player, "menu", this::openMenu)` and then do what the action stands for. The next page leads back to your menu. The close button sends the action `close`.
+
+Pass `false` instead of `true` for a native form, for players without the resource pack.
+
 ## Bedrock players
 
 Bedrock Edition cannot draw the painted pages. Players who join through Geyser and Floodgate get the same page as a native form instead: the text in the order of the HTML, then a button for every bound action. Plugins need no extra code. `Rhea.isPainted(player)` tells who sees the painted pages, for anything else you draw with the resource pack.

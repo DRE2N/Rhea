@@ -54,6 +54,9 @@ public final class Rhea {
     private static final char[] POSITIVE_GLYPHS = {'\uF013', '\uF012', '\uF011', '\uF010', '\uF00F',
             '\uF00E', '\uF00D', '\uF00C', '\uF00B', '\uF00A'};
 
+    /** Names the close button of a page without a player. */
+    static final String CLOSE = "close";
+
     private final JavaPlugin plugin;
     private final RheaText text;
     private final Map<String, RheaText> slotFonts = new ConcurrentHashMap<>();
@@ -220,6 +223,18 @@ public final class Rhea {
         });
     }
 
+    /** Stands for an action on a page without a player, where a click can only send an event. */
+    private record FixedClick(ClickEvent event) implements Consumer<Player> {
+        @Override
+        public void accept(Player player) {
+            throw new UnsupportedOperationException("The client sends an event instead");
+        }
+    }
+
+    private ClickEvent event(RheaClicks.Page links, Consumer<Player> action) {
+        return action instanceof FixedClick fixed ? fixed.event() : links.click(clicked -> run(clicked, action));
+    }
+
     private void run(Player clicked, Consumer<Player> action) {
         Bukkit.getScheduler().runTask(plugin, () -> {
             RheaTrail.of(plugin, clicked).click(System.currentTimeMillis());
@@ -243,6 +258,19 @@ public final class Rhea {
      */
     public void enter(Player player, String route, Consumer<Player> reopen) {
         RheaTrail.of(plugin, player).enter(plugin.getName() + ":" + route, reopen, System.currentTimeMillis());
+    }
+
+    /**
+     * Continues from a click on a {@link DialogBuilder#standalone} page: it becomes the first window of the player's trail,
+     * and the next one leads back to it.
+     * @param route name of the window, the same as in {@link DialogBuilder#route}
+     * @param reopen opens the window again, now for this player
+     */
+    public void follow(Player player, String route, Consumer<Player> reopen) {
+        RheaTrail trail = RheaTrail.of(plugin, player);
+        trail.clear();
+        trail.enter(plugin.getName() + ":" + route, reopen, System.currentTimeMillis());
+        trail.click(System.currentTimeMillis());
     }
 
     /** Returns the slot's compiled font for measuring or paginating text. */
@@ -449,6 +477,28 @@ public final class Rhea {
             if (follows) updates.follow(player, content, reopen);
         }
 
+        /**
+         * Builds the page without a player, for example for the dialog registry, which the client gets before it joins.
+         * Such a page knows nothing about who looks at it, so clicks only send an event, and live text is the same for everyone.
+         * Listen for the event, call {@link Rhea#follow} and do what the action stands for.
+         * @param painted whether to use the artwork, or the native form for players who cannot see it
+         * @param clicks the event of every action ID of the page and of {@code close}, usually {@link ClickEvent#custom}. Null leaves an action out.
+         */
+        public Dialog standalone(boolean painted, Function<String, ClickEvent> clicks) {
+            if (!inputs.isEmpty() || onSubmit != null) throw new IllegalStateException("Inputs need a player");
+            Map<String, Consumer<Player>> fixed = new HashMap<>();
+            for (String id : template.actions()) if (clicks.apply(id) instanceof ClickEvent event) fixed.put(id, new FixedClick(event));
+            FixedClick close = new FixedClick(Objects.requireNonNull(clicks.apply(CLOSE), "The close button needs an event"));
+            if (!painted) {
+                Map<String, Component> texts = RheaForm.join(lineSlots);
+                texts.putAll(textSlots);
+                return form(null, close, RheaForm.of(template, title, closeLabel, texts, fixed, Map.of(), List.of(), meters, charts, false), Form.NONE, false);
+            }
+            Map<String, List<SlotLine>> lines = new HashMap<>(lineSlots);
+            textSlots.forEach((id, text) -> lines.put(id, fontFor(template, template.slot(id)).fit(text, template.slot(id))));
+            return paint(null, close, template, title, closeLabel, lines, fixed, hovers, new Decor(meters, charts, icons, tips, chartTips, areas), Form.NONE);
+        }
+
         /** Everything that can be seen on the page. */
         private Object content() {
             return List.of(template.id(), title, Map.copyOf(textSlots), Map.copyOf(lineSlots), Set.copyOf(actions.keySet()), Map.copyOf(hovers),
@@ -508,7 +558,7 @@ public final class Rhea {
      */
     public void prepare(RheaTemplate template) {
         template.slots().stream().filter(slot -> slot.fontFile() != null).map(slot -> fontFor(template, slot)).distinct().forEach(RheaText::prepare);
-        paint(null, template, Component.empty(), Component.empty(), Map.of(), Map.of(), Map.of(), Decor.NONE, Form.NONE);
+        paint(null, null, template, Component.empty(), Component.empty(), Map.of(), Map.of(), Map.of(), Decor.NONE, Form.NONE);
     }
 
     private RheaText fontFor(RheaTemplate template, RheaTemplate.Slot slot) {
@@ -579,11 +629,11 @@ public final class Rhea {
     }
 
     private void sendForm(Player player, RheaForm page, Form form) {
-        open(player, links -> form(player, links, page, form));
+        boolean bedrock = RheaForm.bedrock(player);
+        open(player, links -> form(links, null, page, form, bedrock));
     }
 
-    private Dialog form(Player player, RheaClicks.Page links, RheaForm page, Form form) {
-        boolean bedrock = RheaForm.bedrock(player);
+    private Dialog form(RheaClicks.Page links, FixedClick fixedClose, RheaForm page, Form form, boolean bedrock) {
         List<ActionButton> buttons = new ArrayList<>();
         if (form.onSubmit() != null) buttons.add(ActionButton.builder(form.submit()).action(submit(links, form)).build());
         for (RheaForm.Button button : page.buttons()) {
@@ -591,11 +641,11 @@ public final class Rhea {
                     : clicked -> sendForm(clicked, page.details(button, RheaForm.german(clicked),
                             back -> sendForm(back, page, form)));
             ClickEvent click = button.link() != null ? button.link()
-                    : links.click(clicked -> run(clicked, action));
+                    : event(links, action);
             buttons.add(ActionButton.builder(bedrock ? button.label() : RheaForm.singleLine(button.label())).width(300)
                     .action(DialogAction.staticAction(click)).build());
         }
-        ActionButton close = closeButton(links, page.closeLabel(), 150);
+        ActionButton close = closeButton(links, fixedClose, page.closeLabel(), 150);
         DialogType type = buttons.isEmpty() ? DialogType.notice(close) : DialogType.multiAction(buttons, close, 1);
         return Dialog.create(builder -> builder.empty()
                 .base(DialogBase.builder(page.title())
@@ -632,8 +682,9 @@ public final class Rhea {
         }
     }
 
-    private ActionButton closeButton(RheaClicks.Page links, Component label, int width) {
+    private ActionButton closeButton(RheaClicks.Page links, FixedClick fixed, Component label, int width) {
         ActionButton.Builder button = ActionButton.builder(label).width(width);
+        if (fixed != null) return button.action(DialogAction.staticAction(fixed.event())).build();
         if (links == null) return button.build();
         return button.action(DialogAction.staticAction(links.click(clicked -> Bukkit.getScheduler().runTask(plugin, () -> {
             RheaTrail.of(plugin, clicked).clear();
@@ -662,15 +713,15 @@ public final class Rhea {
                      Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
                      Map<String, Component> hovers, Decor decor, Form form) {
         Objects.requireNonNull(player);
-        open(player, links -> paint(links, template, title, closeLabel, slots, actions, hovers, decor, form));
+        open(player, links -> paint(links, null, template, title, closeLabel, slots, actions, hovers, decor, form));
     }
 
-    /** @param links the clicks of the page, null for a dialog that nobody sees */
-    private Dialog paint(RheaClicks.Page links, RheaTemplate template, Component title, Component closeLabel,
+    /** @param links the clicks of the page, null for a dialog that nobody sees or that only has fixed clicks */
+    private Dialog paint(RheaClicks.Page links, FixedClick fixedClose, RheaTemplate template, Component title, Component closeLabel,
                          Map<String, List<SlotLine>> slots, Map<String, Consumer<Player>> actions,
                          Map<String, Component> hovers, Decor decor, Form form) {
         Objects.requireNonNull(template);
-        if (template.actions().contains(BACK) && !actions.containsKey(BACK)) {
+        if (fixedClose == null && template.actions().contains(BACK) && !actions.containsKey(BACK)) {
             actions = new HashMap<>(actions);
             actions.put(BACK, this::back);
         }
@@ -787,7 +838,7 @@ public final class Rhea {
         }
         Component bodyComponent = Component.empty().shadowColor(ShadowColor.none()).children(body);
         int buttonWidth = Math.min(120, Math.max(70, template.width() / 4));
-        ActionButton close = closeButton(links, closeLabel, buttonWidth);
+        ActionButton close = closeButton(links, fixedClose, closeLabel, buttonWidth);
         DialogType type = form.onSubmit() == null ? DialogType.notice(close)
                 : DialogType.confirmation(ActionButton.builder(form.submit()).width(buttonWidth)
                         .action(submit(links, form)).build(), close);
@@ -870,7 +921,7 @@ public final class Rhea {
     private Component interactive(Component component, String action, RheaClicks.Page links,
                                   Map<String, Consumer<Player>> actions, Map<String, HoverEvent<?>> hovers) {
         Consumer<Player> callback = actions.get(action);
-        if (callback != null && links != null) component = component.clickEvent(links.click(clicked -> run(clicked, callback)));
+        if (callback != null && (links != null || callback instanceof FixedClick)) component = component.clickEvent(event(links, callback));
         HoverEvent<?> hover = hovers.get(action);
         if (hover != null) component = component.hoverEvent(hover);
         return component;

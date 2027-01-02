@@ -123,6 +123,61 @@ def tip(band, seed, scale=4):
     return Image.fromarray((np.clip(np.dstack([rgb, cover]), 0, 1) * 255 + .5).astype(np.uint8), 'RGBA')
 
 
+def sheet(width, height, seed, band=34, ends=(6, 17), dry=.3):
+    """White sheet of overlapping strokes with torn edges, used as a CSS mask for cards and pictures. Sizes are GUI pixels."""
+    w, h = int(width * SCALE), int(height * SCALE)
+    rng = np.random.default_rng(seed)
+    cover = np.zeros((h, w), np.float32)
+    count = max(1, round(height / (band * .62)))
+    tall = h if count == 1 else int(h / (1 + (count - 1) * .62))
+    for index in range(count):
+        top = 0 if count == 1 else round(index * (h - tall) / (count - 1))
+        reach = (rng.uniform(.5, 1) * ends[0] / width, rng.uniform(.5, 1) * ends[1] / width)
+        mask = stroke(rng, w, tall, 4.2, dry, reach, min(.09, 3.6 / (tall / SCALE)))
+        cover[top:top + tall] = np.maximum(cover[top:top + tall], mask)
+    # The middle is closed, only the rim stays rough.
+    inner = (int(4 * SCALE), int(ends[0] * SCALE), int(ends[1] * 1.1 * SCALE))
+    cover[inner[0]:h - inner[0], inner[1]:w - inner[2]] = np.maximum(cover[inner[0]:h - inner[0], inner[1]:w - inner[2]], .97)
+    data = np.dstack([np.ones((h, w, 3), np.float32), cover])
+    return Image.fromarray((data.clip(0, 1) * 255 + .5).astype(np.uint8), 'RGBA')
+
+
+def painted(source, width, height, seed, crop=(0, 0, 1, 1), saturation=1.25, lift=1.0, drawing=.14, fine=1, scale=3):
+    """A picture painted over with visible strokes. drawing says how much of the original still
+    shows through, and a smaller fine takes a smaller brush."""
+    w, h = int(width * scale), int(height * scale)
+    picture = Image.open(source).convert('RGB')
+    iw, ih = picture.size
+    picture = picture.crop((int(crop[0] * iw), int(crop[1] * ih), int(crop[2] * iw), int(crop[3] * ih)))
+    # Fills the frame and cuts off what does not fit.
+    factor = max(w / picture.width, h / picture.height)
+    picture = picture.resize((round(picture.width * factor), round(picture.height * factor)), Image.LANCZOS)
+    left, top = (picture.width - w) // 2, (picture.height - h) // 2
+    picture = grade(picture.crop((left, top, left + w, top + h)), saturation, .05, lift)
+    canvas = Canvas(w, h, seed)
+    canvas.paint(picture, np.ones((h, w), np.float32), 
+                 [(54, 170, .5, 0)] + [(breadth * fine, length * fine, .52, rest) for breadth, length, rest in ((28, 92, .12), (15, 50, .11), (8, 26, .13))])
+    strokes = np.asarray(canvas.image().convert('RGB'), np.float32)
+    return Image.fromarray((strokes * (1 - drawing) + np.asarray(picture, np.float32) * drawing).astype(np.uint8))
+
+
+def grain(width, height, seed, strength=.1):
+    """Streaks of a wide brush, laid over flat color so it looks painted."""
+    w, h = width * 2, height * 2
+    rng = np.random.default_rng(seed)
+    ridge = noise(rng, h, w, 3, w * .4) * .6 + noise(rng, h, w, 9, w * .25) * .4 - .5
+    light = (ridge > 0).astype(np.float32)[..., None]
+    data = np.dstack([np.repeat(light, 3, 2), np.abs(ridge) * 2 * strength])
+    return Image.fromarray((data.clip(0, 1) * 255 + .5).astype(np.uint8), 'RGBA')
+
+
+def hall(name, seed, at=.5, lift=1.0):
+    """Backdrop of a dungeon: its hall across the whole top, which runs out into ink."""
+    half = .5 * (700 * .25 / 700) + .165
+    top = min(max(at - half, 0), 1 - 2 * half)
+    return backdrop(700, 360, SOURCES / 'Ariadne/src/main/rhea/assets' / f'entry-{name}.png', (0, top, 1, top + 2 * half), 158, seed, (-.6, -.3), lift)
+
+
 TOWN, CASTLE, HARBOUR = (.065, .28, .72, .597), (.21, .25, .93, .676), (.10, .22, .66, .687)
 RED_SET = dict(color=RED, under=RED_UNDER)
 GREEN_SET = dict(color=GREEN, under=GREEN_UNDER)
@@ -140,11 +195,16 @@ MENUS = {
         'card-2': lambda: swash(263, 81, **SLATE_SET, seed=24, ends=(6, 20)),
         'row-1': lambda: swash(263, 36, **SLATE_SET, seed=25),
         'row-2': lambda: swash(263, 36, **SLATE_SET, seed=26),
-        'tile-1': lambda: swash(174, 99, **SLATE_SET, seed=28, ends=(6, 14)),
-        'tile-2': lambda: swash(174, 99, **SLATE_SET, seed=29, ends=(6, 14)),
         'button': lambda: swash(263, 36, **RED_SET, seed=30, ends=(6, 20)),
         'button-quiet': lambda: swash(263, 36, **STEEL_SET, seed=32, ends=(6, 20)),
-        'button-small': lambda: swash(92, 27, **STEEL_SET, seed=31, ends=(4, 8)),
+        'wide': lambda: backdrop(700, 360, 'erethon-arvisburg.webp', (.0, .20, 1, .62), 112, 19, (-.5, -.2)),
+        'grain': lambda: grain(482, 152, 77),
+        'sheet-tall': lambda: sheet(214, 226, 33, band=42, ends=(6, 15)),
+        'sheet-tile': lambda: sheet(226, 110, 34, ends=(6, 19)),
+        'sheet-strip': lambda: sheet(166, 52, 35, ends=(5, 15)),
+        'sheet-portrait': lambda: sheet(330, 196, 36, band=42, ends=(6, 22)),
+        'sheet-fact': lambda: sheet(168, 54, 37, ends=(5, 13)),
+        'faction.webp': lambda: painted(SOURCES / 'Factions/src/main/rhea/assets/alliance-1.png', 226, 110, 223, (0, .05, 1, 1), 1.3, 1.0, .25, .6),
     }),
     'factions': ('Factions/src/main/rhea/assets', {
         'backdrop': lambda: backdrop(700, 360, 'erethon-arvisburg.webp', (.0, .285, .80, .583), 100, 12, (.45, .62)),
@@ -172,6 +232,11 @@ MENUS = {
         'button-quiet': lambda: swash(122, 29, **STEEL_SET, seed=55, ends=(4, 10)),
         'chip-on': lambda: swash(74, 25, **RED_SET, seed=56, ends=(3, 6)),
         'chip': lambda: swash(74, 25, **STEEL_SET, seed=57, ends=(3, 6)),
+        'grain': lambda: grain(482, 152, 77),
+        'sheet-banner': lambda: sheet(220, 284, 58, band=46, ends=(5, 9)),
+        'title': lambda: swash(420, 44, (13, 18, 20), None, 59, ends=(14, 34), alpha=.88),
+        **{f'alliance-{i}.webp': (lambda i=i: painted(SOURCES / 'Factions/src/main/rhea/assets' / f'alliance-{i}.png', 220, 132, 210 + i, drawing=.3, fine=.55))
+           for i in range(3)},
     }),
     'athena': ('Athena/src/main/rhea/assets', {
         'backdrop-town': lambda: backdrop(400, 522, 'erethon-arvisburg.webp', HARBOUR, 128, 13, (.46, .74)),
@@ -189,6 +254,12 @@ MENUS = {
         'ability-1': lambda: swash(181, 45, **SLATE_SET, seed=74, ends=(5, 12)),
         'ability-2': lambda: swash(181, 45, **SLATE_SET, seed=75, ends=(5, 12)),
         'button': lambda: swash(155, 35, **RED_SET, seed=76, ends=(4, 12)),
+        'wide': lambda: backdrop(700, 360, 'erethon-forest.webp', (.0, .30, .80, .62), 92, 18, (.34, .52), 1.45),
+        'grain': lambda: grain(482, 152, 77),
+        'sheet-card': lambda: sheet(186, 98, 78),
+        'sheet-hero': lambda: sheet(482, 152, 79, ends=(6, 26)),
+        'sheet-ability': lambda: sheet(157, 44, 80, ends=(5, 13)),
+        'sheet-tab': lambda: sheet(106, 27, 81, ends=(4, 11)),
     }),
     'atlas': ('Atlas/src/main/rhea/assets', {}),
     'questsxl': ('QuestsXL/plugin/src/main/rhea/assets', {}),
@@ -202,6 +273,15 @@ MENUS = {
         'tile-1': lambda: swash(160, 49, **SLATE_SET, seed=106, ends=(5, 10)),
         'tile-2': lambda: swash(160, 49, **SLATE_SET, seed=107, ends=(5, 10)),
         'tile-3': lambda: swash(160, 49, **SLATE_SET, seed=108, ends=(5, 10)),
+        'grain': lambda: grain(482, 152, 77),
+        'sheet-card': lambda: sheet(220, 54, 109, ends=(6, 18)),
+        'sheet-step': lambda: sheet(107, 27, 110, ends=(4, 11)),
+        'hall-buried_halls.webp': lambda: hall('buried_halls', 120, .58, 1.25),
+        'hall-brood_nest.webp': lambda: hall('brood_nest', 121, .52, 1.1),
+        'hall-rotterswall_crypt.webp': lambda: hall('rotterswall_crypt', 122, .5, 1.1),
+        'hall-gilded_temple.webp': lambda: hall('gilded_temple', 123, .58, 1.1),
+        'hall-twice_born.webp': lambda: hall('twice_born', 124, .42, 1.1),
+        'hall-dungeon.webp': lambda: hall('dungeon', 125, .55, 1.15),
     }),
     'hephaestus': ('Hephaestus/src/main/rhea/assets', {
         'backdrop': lambda: backdrop(432, 306, 'erethon-arvisburg.webp', CASTLE, 98, 16, (.66, .86)),
@@ -224,5 +304,6 @@ if __name__ == '__main__':
         for image, make in images.items():
             if only and image != only:
                 continue
-            make().save(target / f'paint-{image}.png', optimize=True)
-            print(name, image, (target / f'paint-{image}.png').stat().st_size // 1024, 'KB')
+            file = target / (f'paint-{image}' if '.' in image else f'paint-{image}.png')
+            make().save(file, **(dict(optimize=True) if file.suffix == '.png' else dict(quality=90, method=6)))
+            print(name, image, file.stat().st_size // 1024, 'KB')
